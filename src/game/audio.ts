@@ -6,15 +6,30 @@ export class Sfx {
   muted = false;
   private last: Record<string, number> = {};
   private ambientOn = false;
+  private ambientTimer: ReturnType<typeof setInterval> | null = null;
 
   init() {
     if (this.ctx) {
-      void this.ctx.resume();
-      return;
+      if (this.ctx.state === 'closed') {
+        this.ctx = null;
+        this.ambientOn = false;
+        if (this.ambientTimer !== null) {
+          clearInterval(this.ambientTimer);
+          this.ambientTimer = null;
+        }
+      } else {
+        if (this.ctx.state === 'suspended') {
+          void this.ctx.resume().catch(() => undefined);
+        }
+        return;
+      }
     }
     const AC = window.AudioContext || (window as any).webkitAudioContext;
     if (!AC) return;
     this.ctx = new AC();
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => undefined);
+    }
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.55;
     this.master.connect(this.ctx.destination);
@@ -27,11 +42,14 @@ export class Sfx {
 
   setMuted(m: boolean) {
     this.muted = m;
-    if (this.master) this.master.gain.value = m ? 0 : 0.55;
+    if (this.master && this.ctx && this.ctx.state !== 'closed') {
+      this.master.gain.value = m ? 0 : 0.55;
+    }
   }
 
   private tone(f: number, d: number, type: OscillatorType = 'sine', v = 0.18, f2?: number, delay = 0) {
-    const c = this.ctx!;
+    const c = this.ctx;
+    if (!c || c.state === 'closed') return;
     const t = c.currentTime + delay;
     const o = c.createOscillator();
     const g = c.createGain();
@@ -47,7 +65,8 @@ export class Sfx {
   }
 
   private noise(d: number, v: number, f0: number, f1?: number, type: BiquadFilterType = 'bandpass', delay = 0) {
-    const c = this.ctx!;
+    const c = this.ctx;
+    if (!c || c.state === 'closed') return;
     const t = c.currentTime + delay;
     const s = c.createBufferSource();
     s.buffer = this.noiseBuf;
@@ -66,7 +85,7 @@ export class Sfx {
   }
 
   play(n: string) {
-    if (!this.ctx || this.muted) return;
+    if (!this.ctx || this.ctx.state === 'closed' || this.muted) return;
     const now = performance.now();
     if (now - (this.last[n] ?? 0) < 45) return;
     this.last[n] = now;
@@ -178,7 +197,7 @@ export class Sfx {
   }
 
   private startAmbient() {
-    if (!this.ctx || this.ambientOn) return;
+    if (!this.ctx || this.ctx.state === 'closed' || this.ambientOn) return;
     this.ambientOn = true;
     const c = this.ctx;
     const g = c.createGain();
@@ -201,11 +220,23 @@ export class Sfx {
     });
     lp.connect(g).connect(this.master);
     const scale = [220, 261.6, 329.6, 392, 440, 523.3];
-    setInterval(() => {
-      if (!this.ctx || this.muted || Math.random() < 0.35) return;
+    this.ambientTimer = setInterval(() => {
+      if (!this.ctx || this.ctx.state !== 'running' || this.muted || Math.random() < 0.35) return;
       const f = scale[Math.floor(Math.random() * scale.length)] * (Math.random() < 0.3 ? 2 : 1);
       this.tone(f, 2.8, 'sine', 0.035);
       this.tone(f * 2.01, 2, 'sine', 0.012);
     }, 2600);
+  }
+
+  dispose() {
+    if (this.ambientTimer !== null) {
+      clearInterval(this.ambientTimer);
+      this.ambientTimer = null;
+    }
+    this.ambientOn = false;
+    if (this.ctx && this.ctx.state !== 'closed') {
+      void this.ctx.close().catch(() => undefined);
+    }
+    this.ctx = null;
   }
 }

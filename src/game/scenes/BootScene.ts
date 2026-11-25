@@ -18,8 +18,10 @@ export class BootScene extends Phaser.Scene {
   }
 
   create() {
+    let alive = true;
     const fonts = ['600 20px Cinzel', '700 20px Cinzel', '800 20px Cinzel', '600 20px Rajdhani', '700 20px Rajdhani'];
     const go = () => {
+      if (!alive || !this.sys || !this.textures) return;
       buildAllTextures(this);
       flags.ready = true;
       bus.emit('ready');
@@ -29,8 +31,14 @@ export class BootScene extends Phaser.Scene {
       .then(go);
     const off = bus.on('start', () => {
       off();
+      if (!alive || !this.scene) return;
       this.scene.start('Game');
     });
-    this.events.once('shutdown', () => off());
+    const cleanup = () => {
+      alive = false;
+      off();
+    };
+    this.events.once('shutdown', cleanup);
+    this.events.once('destroy', cleanup);
   }
 }

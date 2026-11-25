@@ -14,6 +14,7 @@ export function createGame(parent: HTMLElement) {
     width: VIEW_W,
     height: VIEW_H,
     backgroundColor: '#020608',
+    audio: { noAudio: true },
     scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
     render: { antialias: true, powerPreference: 'high-performance' },
     disableContextMenu: true,

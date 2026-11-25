@@ -22,12 +22,15 @@ export default function App() {
   drawerRef.current = drawer;
 
   useEffect(() => {
+    flags.ready = false;
+    setReady(false);
     const off = bus.on('ready', () => setReady(true));
     const game = createGame(host.current!);
     const id = setInterval(() => setCamOn(pose.enabled), 250);
     return () => {
       off();
       clearInterval(id);
+      flags.ready = false;
       game.destroy(true);
     };
   }, []);
