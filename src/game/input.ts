@@ -39,7 +39,8 @@ export class InputManager {
   edge = { atk: false, spc: false, cast: false, blink: false, interact: false, left: false, right: false, up: false, down: false };
   padAim: { x: number; y: number } | null = null;
   padConnected = false;
-  activity = { kb: 0, pad: 0, pose: 0, remote: 0 };
+  touch: InputState = emptyInput();
+  activity = { kb: 0, pad: 0, pose: 0, remote: 0, touch: 0 };
 
   private prev = emptyInput();
   private prevDir = { x: 0, y: 0 };
@@ -63,7 +64,32 @@ export class InputManager {
       if (!onButton && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.clearTouch();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.keys.clear();
+        this.clearTouch();
+      }
+    });
+  }
+
+  setTouchMove(mx: number, my: number, sprint = false) {
+    this.touch.mx = mx;
+    this.touch.my = my;
+    this.touch.sprint = sprint;
+    if (mx || my) this.activity.touch = performance.now();
+  }
+
+  setTouchButton(key: 'atk' | 'spc' | 'cast' | 'blink' | 'interact', down: boolean) {
+    this.touch[key] = down;
+    if (down) this.activity.touch = performance.now();
+  }
+
+  clearTouch() {
+    this.touch = emptyInput();
   }
 
   justKey(code: string) {
@@ -131,19 +157,23 @@ export class InputManager {
     const ps = this.pose.enabled && this.pose.state.present ? this.pose.state : null;
     if (ps && (ps.mx || ps.my || ps.atk || ps.spc || ps.cast || ps.blink)) this.activity.pose = now;
 
-    L.mx = pickAxis(kx, gx, ps?.mx ?? 0);
-    L.my = pickAxis(ky, gy, ps?.my ?? 0);
+    // ── táctil (smartphone / tablet) ───────────────────────
+    const T = this.touch;
+    if (T.mx || T.my || T.atk || T.spc || T.cast || T.blink || T.interact) this.activity.touch = now;
+
+    L.mx = pickAxis(kx, gx, ps?.mx ?? 0, T.mx);
+    L.my = pickAxis(ky, gy, ps?.my ?? 0, T.my);
     const m = Math.hypot(L.mx, L.my);
     if (m > 1) {
       L.mx /= m;
       L.my /= m;
     }
-    L.atk = kAtk || gAtk || !!ps?.atk;
-    L.spc = kSpc || gSpc || !!ps?.spc;
-    L.cast = kCast || gCast || !!ps?.cast;
-    L.blink = kBlink || gBlink || !!ps?.blink;
-    L.sprint = kSprint || gSprint || !!ps?.sprint;
-    L.interact = kInter || gInter;
+    L.atk = kAtk || gAtk || !!ps?.atk || T.atk;
+    L.spc = kSpc || gSpc || !!ps?.spc || T.spc;
+    L.cast = kCast || gCast || !!ps?.cast || T.cast;
+    L.blink = kBlink || gBlink || !!ps?.blink || T.blink;
+    L.sprint = kSprint || gSprint || !!ps?.sprint || T.sprint;
+    L.interact = kInter || gInter || T.interact;
     this.local = L;
 
     // ── red: gestos remotos ────────────────────────────────
@@ -193,6 +223,7 @@ export class InputManager {
       pad: this.padConnected,
       pose: this.pose.enabled && this.pose.status === 'ready',
       remote: this.net.remoteActive(now),
+      touch: now - this.activity.touch < 4000,
     };
   }
 }

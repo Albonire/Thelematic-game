@@ -104,7 +104,7 @@ function CornerOrnament({ className }: { className: string }) {
   );
 }
 
-export default function LootOverlay() {
+export default function LootOverlay({ touchMode = false }: { touchMode?: boolean }) {
   const [target, setTarget] = useState<HoverTargetSnapshot | null>(null);
   const [visible, setVisible] = useState(false);
   const [focusedItem, setFocusedItem] = useState<LootItem | null>(null);
@@ -158,6 +158,17 @@ export default function LootOverlay() {
 
   const activeDesc = focusedItem?.description ?? (target.looted ? 'No quedan restos aprovechables en este lugar.' : '');
   const hasItems = target.items.length > 0 && !target.looted;
+  const actionLabel = touchMode
+    ? target.kind === 'pot'
+      ? 'Romper'
+      : target.kind === 'orb'
+        ? 'Reclamar'
+        : 'Recoger'
+    : target.kind === 'pot'
+      ? 'Romper [E]'
+      : target.kind === 'orb'
+        ? 'Reclamar [E]'
+        : 'Recoger [E]';
 
   return (
     <aside
@@ -167,13 +178,17 @@ export default function LootOverlay() {
       data-loot-kind={target.kind}
       onMouseEnter={() => bus.emit('overlayHover', true)}
       onMouseLeave={() => bus.emit('overlayHover', false)}
-      className={`fixed left-4 bottom-[108px] z-30 w-[348px] max-w-[calc(100vw-2rem)] transition-[opacity,transform] duration-150 ease-out ${
+      className={`fixed z-30 transition-[opacity,transform] duration-150 ease-out ${
+        touchMode
+          ? 'left-[max(10px,env(safe-area-inset-left))] bottom-[calc(154px+env(safe-area-inset-bottom))] w-[min(324px,calc(100vw-20px))]'
+          : 'left-4 bottom-[108px] w-[348px] max-w-[calc(100vw-2rem)]'
+      } ${
         visible
           ? 'pointer-events-auto opacity-100 translate-y-0'
           : 'pointer-events-none opacity-0 translate-y-2'
       }`}
     >
-      <div className="relative overflow-hidden border border-[#c9a65d]/55 bg-gradient-to-b from-[#111420]/[0.97] via-[#0a0c14]/[0.98] to-[#06080d]/[0.98] shadow-[0_18px_42px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(244,218,154,0.16)]">
+      <div className="relative max-h-[48dvh] overflow-y-auto scroll-thin border border-[#c9a65d]/55 bg-gradient-to-b from-[#111420]/[0.97] via-[#0a0c14]/[0.98] to-[#06080d]/[0.98] shadow-[0_18px_42px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(244,218,154,0.16)]">
         {/* Filigrana dorada en las cuatro esquinas */}
         <CornerOrnament className="left-1 top-1" />
         <CornerOrnament className="right-1 top-1 -scale-x-100" />
@@ -189,7 +204,7 @@ export default function LootOverlay() {
         />
 
         {/* Cabecera del relicario */}
-        <div className="flex items-start gap-3 px-4 pt-3 pb-2.5 border-b border-[#c9a65d]/22">
+        <div className="flex items-start gap-2.5 px-3.5 pt-2.5 pb-2 border-b border-[#c9a65d]/22">
           <div
             className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center border border-[#c9a65d]/45 bg-[#07090f]"
             style={{ boxShadow: `inset 0 0 12px ${target.accentHex}2a` }}
@@ -199,7 +214,7 @@ export default function LootOverlay() {
 
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline justify-between gap-2">
-              <h2 className="truncate font-title text-[15px] font-bold tracking-[0.08em] text-[#f4e5c0]">
+              <h2 className="truncate font-title text-[14px] sm:text-[15px] font-bold tracking-[0.08em] text-[#f4e5c0]">
                 {target.title}
               </h2>
               <span
@@ -215,10 +230,24 @@ export default function LootOverlay() {
               <span className={target.looted ? 'text-[#7b8b8e]' : 'text-[#d8c493]'}>{target.statusLabel}</span>
             </div>
           </div>
+
+          {touchMode && (
+            <button
+              type="button"
+              aria-label="Cerrar inspección de botín"
+              onClick={(e) => {
+                e.stopPropagation();
+                bus.emit('dismissLoot');
+              }}
+              className="flex h-9 w-9 shrink-0 items-center justify-center border border-white/15 bg-[#0a0d15] text-sm font-bold text-[#a4b8b4] active:scale-95 hover:border-gold/60 hover:text-gold cursor-pointer"
+            >
+              ×
+            </button>
+          )}
         </div>
 
         {/* Ranuras de inventario / botín */}
-        <div className="px-3.5 py-2.5">
+        <div className="px-3 py-2">
           {hasItems ? (
             <div className="space-y-1.5">
               {target.items.map((item) => {
@@ -236,7 +265,7 @@ export default function LootOverlay() {
                       e.currentTarget.blur();
                       bus.emit('claimLoot', target.id, item.uid);
                     }}
-                    className={`group flex w-full items-center gap-2.5 border px-2.5 py-2 text-left transition-colors duration-150 cursor-pointer ${
+                    className={`group flex min-h-[44px] w-full items-center gap-2.5 border px-2.5 py-2 text-left transition-colors duration-150 cursor-pointer ${
                       isFocused
                         ? 'border-[#d6b36a]/70 bg-[#171926]'
                         : 'border-[#c9a65d]/24 bg-[#0c0f17] hover:border-[#d6b36a]/65 hover:bg-[#141723]'
@@ -300,7 +329,7 @@ export default function LootOverlay() {
                 {dmgBonusPct > 0 && <span className="text-[#7ee8bd]"> · +{dmgBonusPct}% Daño</span>}
               </span>
             ) : (
-              <span className="truncate">{target.actionHint}</span>
+              <span className="truncate">{touchMode ? 'Toca un objeto para recogerlo' : target.actionHint}</span>
             )}
           </div>
 
@@ -313,9 +342,9 @@ export default function LootOverlay() {
                 e.currentTarget.blur();
                 bus.emit('claimLoot', target.id);
               }}
-              className="shrink-0 border border-[#d6b36a]/75 bg-gradient-to-b from-[#2f2516] to-[#17120a] px-3 py-1 font-title text-[11px] font-bold tracking-[0.12em] text-[#f6e2ad] uppercase transition-colors hover:border-[#f6e2ad] hover:text-white active:scale-[0.98] cursor-pointer"
+              className="min-h-[38px] shrink-0 border border-[#d6b36a]/75 bg-gradient-to-b from-[#2f2516] to-[#17120a] px-3 py-1 font-title text-[11px] font-bold tracking-[0.12em] text-[#f6e2ad] uppercase transition-colors hover:border-[#f6e2ad] hover:text-white active:scale-[0.98] cursor-pointer"
             >
-              {target.kind === 'pot' ? 'Romper [E]' : target.kind === 'orb' ? 'Reclamar [E]' : 'Recoger [E]'}
+              {actionLabel}
             </button>
           )}
         </div>

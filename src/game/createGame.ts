@@ -8,14 +8,22 @@ import { bus } from './bus';
 import { run } from './state';
 
 export function createGame(parent: HTMLElement) {
+  const initW = Math.max(320, parent.clientWidth || window.innerWidth || VIEW_W);
+  const initH = Math.max(300, parent.clientHeight || window.innerHeight || VIEW_H);
   const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent,
-    width: VIEW_W,
-    height: VIEW_H,
+    width: initW,
+    height: initH,
     backgroundColor: '#020608',
     audio: { noAudio: true },
-    scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+    input: { activePointers: 4 },
+    scale: {
+      mode: Phaser.Scale.RESIZE,
+      autoCenter: Phaser.Scale.NO_CENTER,
+      width: '100%',
+      height: '100%',
+    },
     render: { antialias: true, powerPreference: 'high-performance' },
     disableContextMenu: true,
     scene: [BootScene, GameScene, UIScene],

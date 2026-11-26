@@ -3509,4 +3509,17 @@ export function drawProps(scene: Phaser.Scene) {
     reg(scene, 'brazier', c);
     ORIGINS.brazier = [cx / w, 106 / h];
   }
+
+  // ── Mota de polvo ambiental (núcleo suave + halo difuso para paralaje en cámaras) ──
+  {
+    const { c, ctx } = mkCanvas(28, 28);
+    ctx.fillStyle = rgrad(ctx, 14, 14, 0, 14, [
+      [0, 'rgba(255,255,255,0.95)'],
+      [0.24, 'rgba(255,255,255,0.58)'],
+      [0.58, 'rgba(255,255,255,0.16)'],
+      [1, 'rgba(255,255,255,0)'],
+    ]);
+    ctx.fillRect(0, 0, 28, 28);
+    reg(scene, 'dust_mote', c);
+  }
 }

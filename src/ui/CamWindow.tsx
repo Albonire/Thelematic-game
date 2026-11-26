@@ -33,7 +33,7 @@ export default function CamWindow() {
     }`;
 
   return (
-    <div className="pointer-events-auto fixed bottom-14 right-4 z-30 w-64 overflow-hidden rounded border border-white/15 bg-[#070b0e]/95 shadow-xl backdrop-blur-md">
+    <div className="pointer-events-auto fixed top-16 right-3 sm:top-auto sm:bottom-14 sm:right-4 z-30 w-52 sm:w-64 overflow-hidden rounded border border-white/15 bg-[#070b0e]/[0.96] shadow-xl">
       <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 font-title text-[11px] tracking-wider text-gold">
         <span>CÁMARA / POSTURA</span>
         <span className="font-ui text-[11px] tracking-normal text-[#96a8a5]">{status}</span>
@@ -57,14 +57,14 @@ export default function CamWindow() {
           <div className="absolute left-1/2 top-0 h-full w-px bg-white/30" />
         </div>
         <button
-          className="rounded border border-white/20 px-2 py-0.5 text-xs text-[#cfe2de] hover:border-gold hover:text-gold cursor-pointer"
+          className="min-h-[32px] rounded border border-white/20 px-2 py-0.5 text-xs text-[#cfe2de] hover:border-gold hover:text-gold cursor-pointer"
           onClick={() => pose.startCalibration()}
           title="Recalibrar postura neutra (tecla C)"
         >
           Calibrar (C)
         </button>
         <button
-          className="rounded px-1.5 py-0.5 text-xs text-[#bf7878] hover:text-[#e08989] cursor-pointer"
+          className="min-h-[32px] rounded px-1.5 py-0.5 text-xs text-[#bf7878] hover:text-[#e08989] cursor-pointer"
           onClick={() => pose.disable()}
         >
           Cerrar

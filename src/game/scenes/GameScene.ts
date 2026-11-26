@@ -38,6 +38,12 @@ import {
   pickHoveredTarget,
 } from '../loot';
 import type { HoverCandidate, HoverTargetSnapshot, LootIconKey, LootItem } from '../loot';
+import { createDustField, resizeDustField, stepDustField, getDustColor } from '../dust';
+import type { DustField } from '../dust';
+import { createRoomTransition, startRoomFadeOut, startRoomFadeIn, stepRoomTransition } from '../transition';
+import type { RoomTransitionState, FadePhase } from '../transition';
+import { computeResponsiveLayout } from '../responsive';
+import type { ResponsiveLayout } from '../responsive';
 
 const SQ2 = Math.SQRT2;
 const TAU = Math.PI * 2;
@@ -305,6 +311,20 @@ export class GameScene extends Phaser.Scene {
   /** capas de parallax de primer plano / dosel */
   private fgLayer: Phaser.GameObjects.Image | null = null;
   private canopyLayer: Phaser.GameObjects.Image | null = null;
+  /** campo de polvo flotante en tres planos de paralaje */
+  private dustField: DustField | null = null;
+  private dustSprites: Phaser.GameObjects.Image[] = [];
+  /** transición de sala con fundido a negro sólido */
+  private roomFade: RoomTransitionState = createRoomTransition();
+  private pendingDoor: { side: 'E' | 'W'; reward: RewardKey } | null = null;
+  private lastFadeAlpha = -1;
+  private lastFadePhase: FadePhase = 'idle';
+  /** configuración responsiva activa (escritorio / tablet / smartphone) */
+  private layout: ResponsiveLayout = computeResponsiveLayout(VIEW_W, VIEW_H, false);
+  private touchControlsOn = false;
+  private dismissedLootId: string | null = null;
+  private lastNearLoot = false;
+  private onScaleResize?: (gameSize: Phaser.Structs.Size) => void;
 
   constructor() {
     super('Game');
@@ -355,6 +375,15 @@ export class GameScene extends Phaser.Scene {
     this.slowT = 0;
     this.ending = 0;
     this.transition = false;
+    this.roomFade = createRoomTransition();
+    this.pendingDoor = null;
+    this.lastFadeAlpha = -1;
+    this.lastFadePhase = 'idle';
+    this.dismissedLootId = null;
+    this.lastNearLoot = false;
+    this.dustSprites.forEach((s) => s.destroy());
+    this.dustSprites = [];
+    this.dustField = null;
     (window as any).__hades = this;
 
     const cam = this.cameras.main;
@@ -375,20 +404,33 @@ export class GameScene extends Phaser.Scene {
 
     this.envObjs = [];
     this.hazards = [];
-    this.bg = this.add.image(0, 0, 'bg_erebus').setOrigin(0).setScrollFactor(0.55).setDepth(-10);
+    this.bg = this.add.image(cam.width / 2, cam.height / 2, 'bg_erebus').setOrigin(0.5, 0.5).setScrollFactor(0).setDepth(-10);
 
     this.gfx = this.add.graphics().setDepth(1);
     this.hudg = this.add.graphics().setDepth(9500);
     this.camZone = this.add.zone(0, 0, 10, 10);
 
+    this.touchControlsOn = document.body.dataset.touch === 'on';
     this.buildDoors();
     this.buildPlayer();
+    this.applyResponsiveViewport(this.scale.width, this.scale.height);
+    this.buildDustField();
 
     cam.startFollow(this.camZone, true, 0.075, 0.075);
 
     this.input.mouse?.disableContextMenu();
-    this.input.on('pointermove', () => (this.mouseT = this.time.now));
-    this.input.on('pointerdown', () => (this.mouseT = this.time.now));
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => {
+      if (!p.wasTouch) this.mouseT = this.time.now;
+    });
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
+      if (!p.wasTouch) this.mouseT = this.time.now;
+    });
+
+    if (this.onScaleResize) this.scale.off('resize', this.onScaleResize);
+    this.onScaleResize = (gameSize: Phaser.Structs.Size) => {
+      this.applyResponsiveViewport(gameSize.width, gameSize.height);
+    };
+    this.scale.on('resize', this.onScaleResize);
 
     this.unsub.forEach((u) => u());
     this.unsub = [
@@ -402,9 +444,29 @@ export class GameScene extends Phaser.Scene {
         this.overlayHovered = v;
       }),
       bus.on('claimLoot', (targetId: string, itemUid?: string) => this.claimLootTarget(targetId, itemUid)),
+      bus.on('dismissLoot', () => {
+        if (this.hoveredTargetId) this.dismissedLootId = this.hoveredTargetId;
+        this.hoveredTargetId = null;
+        this.hoveredTargetVersion = -1;
+        this.hoveredWorldPos = null;
+        this.hoverLingerT = 0;
+        bus.emit('hoverTarget', null);
+      }),
+      bus.on('touchMode', (enabled: boolean) => {
+        this.touchControlsOn = !!enabled;
+        this.applyResponsiveViewport(this.scale.width, this.scale.height);
+      }),
     ];
     this.events.once('shutdown', () => {
       bus.emit('hoverTarget', null);
+      bus.emit('roomFade', 0, 'idle');
+      bus.emit('nearLoot', false);
+      if (this.onScaleResize) {
+        this.scale.off('resize', this.onScaleResize);
+        this.onScaleResize = undefined;
+      }
+      this.dustSprites.forEach((s) => s.destroy());
+      this.dustSprites = [];
       this.unsub.forEach((u) => u());
       this.unsub = [];
     });
@@ -414,6 +476,104 @@ export class GameScene extends Phaser.Scene {
     this.nextRewards = { E: 'heart', W: 'hermes' };
     this.roomReward = (['zeus', 'poseidon', 'demeter', 'aphrodite', 'hestia', 'hermes', 'artemis'] as RewardKey[])[Math.floor(Math.random() * 7)];
     this.startRoom(0);
+    startRoomFadeIn(this.roomFade);
+    this.emitFadeState(1, 'fadeIn');
+  }
+
+  private applyResponsiveViewport(w: number, h: number) {
+    const cam = this.cameras?.main;
+    if (!cam) return;
+    this.layout = computeResponsiveLayout(w, h, this.touchControlsOn);
+    cam.setZoom(this.layout.cameraZoom);
+    if (this.dustField) {
+      resizeDustField(this.dustField, this.layout.width, this.layout.height);
+    }
+    this.positionBackdropLayers(cam);
+  }
+
+  private positionBackdropLayers(cam: Phaser.Cameras.Scene2D.Camera) {
+    const z = cam.zoom || 1;
+    const cw = cam.width;
+    const ch = cam.height;
+    if (this.bg) {
+      const coverScale = Math.max((cw * 1.18) / (1600 * z), (ch * 1.18) / (900 * z));
+      this.bg.setScale(coverScale);
+      const maxShiftX = (1600 * coverScale * z - cw) * 0.42;
+      const maxShiftY = (900 * coverScale * z - ch) * 0.42;
+      const dx = clamp(-((cam.scrollX - MAP_W * 0.25) * 0.045), -maxShiftX, maxShiftX);
+      const dy = clamp(-((cam.scrollY - MAP_H * 0.25) * 0.035), -maxShiftY, maxShiftY);
+      this.bg.setPosition(cw * 0.5 + dx / z, ch * 0.5 + dy / z);
+    }
+    if (this.fgLayer) {
+      const fgScale = Math.max((cw * 1.16) / (2200 * z), (ch * 0.34) / (450 * z));
+      const panX = clamp(-(cam.scrollX - MAP_W * 0.25) * 0.06, -cw * 0.07, cw * 0.07);
+      this.fgLayer.setScale(fgScale);
+      this.fgLayer.setPosition(cw * 0.5 + panX / z, ch * 0.5 + (ch * 0.5 + 36) / z);
+    }
+    if (this.canopyLayer) {
+      const cScale = Math.max((cw * 1.16) / (1800 * z), (ch * 0.26) / (420 * z));
+      const panX = clamp(-(cam.scrollX - MAP_W * 0.25) * 0.04, -cw * 0.06, cw * 0.06);
+      this.canopyLayer.setScale(cScale);
+      this.canopyLayer.setPosition(cw * 0.5 + panX / z, ch * 0.5 - (ch * 0.5 + 28) / z);
+    }
+  }
+
+  private buildDustField() {
+    this.dustSprites.forEach((s) => s.destroy());
+    this.dustSprites = [];
+    const cam = this.cameras.main;
+    const field = createDustField(cam.width, cam.height, 1337, this.layout.dustDensity);
+    this.dustField = field;
+    const tex = this.textures.exists('dust_mote') ? 'dust_mote' : 'glow';
+    for (let i = 0; i < field.motes.length; i++) {
+      const m = field.motes[i];
+      const depth = m.layer === 'far' ? -5 : m.layer === 'mid' ? 5200 : 8960;
+      const sprite = this.add
+        .image(0, 0, tex)
+        .setScrollFactor(0)
+        .setDepth(depth)
+        .setBlendMode(ADD)
+        .setTint(getDustColor(this.biome.id, m.colorIdx))
+        .setAlpha(0);
+      this.dustSprites.push(sprite);
+    }
+  }
+
+  private syncDustBiomeColors() {
+    if (!this.dustField) return;
+    for (let i = 0; i < this.dustField.motes.length; i++) {
+      const sprite = this.dustSprites[i];
+      if (sprite) sprite.setTint(getDustColor(this.biome.id, this.dustField.motes[i].colorIdx));
+    }
+  }
+
+  private updateDust(dt: number) {
+    const field = this.dustField;
+    const cam = this.cameras.main;
+    if (!field || !cam) return;
+    const wv = cam.worldView;
+    stepDustField(field, dt, wv.x, wv.y);
+    const z = cam.zoom || 1;
+    const halfW = cam.width * 0.5;
+    const halfH = cam.height * 0.5;
+    for (let i = 0; i < field.motes.length; i++) {
+      const m = field.motes[i];
+      const sp = this.dustSprites[i];
+      if (!sp) continue;
+      sp.setPosition(halfW + (m.screenX - halfW) / z, halfH + (m.screenY - halfH) / z);
+      sp.setScale(m.scale / z);
+      sp.setAlpha(m.alpha);
+    }
+  }
+
+  private emitFadeState(alpha: number, phase: FadePhase) {
+    const q = Math.round(alpha * 1000) / 1000;
+    if (q !== this.lastFadeAlpha || phase !== this.lastFadePhase) {
+      this.lastFadeAlpha = q;
+      this.lastFadePhase = phase;
+      bus.emit('roomFade', q, phase);
+      document.body.dataset.roomTransition = phase;
+    }
   }
 
   // ═══════════════════════════ CONSTRUCCIÓN ═══════════════════════════
@@ -478,6 +638,7 @@ export class GameScene extends Phaser.Scene {
     this.shroud = null;
     this.doorPools = null;
     this.bg.setTexture('bg_' + b.id);
+    this.syncDustBiomeColors();
 
     // Suelo y acantilados 3D orgánicos generados exactamente desde la SDF de esta cámara
     const floorKey = drawChamberTerrain(this, b, ch);
@@ -504,8 +665,9 @@ export class GameScene extends Phaser.Scene {
     // capas de parallax: dosel superior y siluetas de primer plano
     this.fgLayer?.destroy();
     this.canopyLayer?.destroy();
-    this.fgLayer = this.add.image(0, 0, `fg_${b.id}`).setOrigin(0).setScrollFactor(0).setDepth(9000);
-    this.canopyLayer = this.add.image(0, 0, `canopy_${b.id}`).setOrigin(0).setScrollFactor(0).setDepth(8998);
+    this.fgLayer = this.add.image(0, 0, `fg_${b.id}`).setOrigin(0.5, 1).setScrollFactor(0).setDepth(9000);
+    this.canopyLayer = this.add.image(0, 0, `canopy_${b.id}`).setOrigin(0.5, 0).setScrollFactor(0).setDepth(8998);
+    this.positionBackdropLayers(this.cameras.main);
 
     // Recolocar las dos puertas de salida en los anclajes orgánicos de esta cámara
     (['E', 'W'] as const).forEach((side) => {
@@ -815,9 +977,10 @@ export class GameScene extends Phaser.Scene {
     const p = this.pl;
     const now = this.time.now;
     const ptr = this.input.activePointer;
-    if (now - this.mouseT < 6000) {
+    if (!this.touchControlsOn && !ptr.wasTouch && now - this.mouseT < 6000) {
       const cam = this.cameras.main;
-      const w = toWorld(ptr.x + cam.scrollX, ptr.y + cam.scrollY);
+      const wp = cam.getWorldPoint(ptr.x, ptr.y);
+      const w = toWorld(wp.x, wp.y);
       const dx = w.x - p.x,
         dy = w.y - p.y;
       const d = Math.hypot(dx, dy);
@@ -917,14 +1080,16 @@ export class GameScene extends Phaser.Scene {
       this.nextRewards = { E: a, W: b };
     }
     const cam = this.cameras.main;
-    cam.fadeIn(600, 2, 6, 8);
+    this.dismissedLootId = null;
     cam.centerOn(px(p.x, p.y), py(p.x, p.y) - 40);
+    this.camZone.setPosition(px(p.x, p.y), py(p.x, p.y) - 40);
+    this.positionBackdropLayers(cam);
     bus.emit('banner', cfg.name, cfg.sub, cfg.boss ? '#ff4fd8' : '#e8dcb0');
     if (cfg.boss) sfx.play('boss');
     // ── diálogos de historia (una vez por run; congelan la oleada) ──
     const dlg = idx === 0 ? 'intro' : idx === 2 ? 'oceanus_enter' : cfg.boss === 'captain' ? 'captain_intro' : idx === 5 ? 'fields_enter' : cfg.boss === 'phantom' ? 'phantom_intro' : '';
     if (dlg && !dialogueState.seen.has(dlg)) {
-      this.after(0.9, () => {
+      this.after(0.95, () => {
         if (!dialogueState.active && !dialogueState.seen.has(dlg)) bus.emit('dialogue', dlg);
       });
     }
@@ -1152,23 +1317,40 @@ export class GameScene extends Phaser.Scene {
   }
 
   private enterDoor(side: 'E' | 'W') {
-    if (this.transition) return;
-    this.transition = true;
+    if (this.transition || this.roomFade.phase !== 'idle') return;
+    if (!ROOMS[this.roomIdx + 1]) return;
     const reward = this.doors[side].reward;
+    this.pendingDoor = { side, reward };
+    if (!startRoomFadeOut(this.roomFade)) return;
+    this.transition = true;
     sfx.play('door');
-    const cam = this.cameras.main;
-    cam.fadeOut(450, 2, 6, 8);
-    this.after(0.5, () => {
-      this.roomReward = reward === 'boss' ? (['zeus', 'poseidon', 'demeter', 'aphrodite', 'hestia', 'hermes', 'artemis'] as RewardKey[])[Math.floor(Math.random() * 7)] : reward;
-      this.transition = false;
-      this.startRoom(this.roomIdx + 1, side);
-    });
+    this.emitFadeState(this.roomFade.alpha, this.roomFade.phase);
   }
 
   // ═══════════════════════════ BUCLE ═══════════════════════════
   update(_time: number, delta: number) {
     let dt = Math.min(delta / 1000, 0.05);
     const rawDt = dt;
+
+    // Transición suave con fundido a negro sólido (enmascara la generación procedural de salas)
+    if (this.roomFade.phase !== 'idle') {
+      const fadeRes = stepRoomTransition(this.roomFade, rawDt);
+      this.transition = fadeRes.blocking;
+      this.emitFadeState(fadeRes.alpha, this.roomFade.phase);
+      if (fadeRes.shouldBuild && this.pendingDoor) {
+        const { side, reward } = this.pendingDoor;
+        this.pendingDoor = null;
+        this.roomReward =
+          reward === 'boss'
+            ? (['zeus', 'poseidon', 'demeter', 'aphrodite', 'hestia', 'hermes', 'artemis'] as RewardKey[])[Math.floor(Math.random() * 7)]
+            : reward;
+        this.startRoom(this.roomIdx + 1, side);
+      }
+      if (fadeRes.finished) {
+        this.transition = false;
+      }
+    }
+
     if (this.hitstop > 0) {
       this.hitstop -= dt;
       dt *= 0.06;
@@ -1215,6 +1397,7 @@ export class GameScene extends Phaser.Scene {
       if (run.mode !== 'choose') this.ending += dt;
     }
     this.updateParts(dt);
+    this.updateDust(rawDt);
     this.render(dt);
   }
 
@@ -1225,8 +1408,9 @@ export class GameScene extends Phaser.Scene {
     const ie = input.edge;
     const m = run.mods;
     const ptr = this.input.activePointer;
-    const mAtk = !this.overlayHovered && ptr.leftButtonDown();
-    const mSpc = !this.overlayHovered && ptr.rightButtonDown();
+    const mouseAllowed = !this.touchControlsOn && !ptr.wasTouch && !this.transition;
+    const mAtk = mouseAllowed && !this.overlayHovered && ptr.leftButtonDown();
+    const mSpc = mouseAllowed && !this.overlayHovered && ptr.rightButtonDown();
 
     p.invuln = Math.max(0, p.invuln - dt);
     p.atkLock = Math.max(0, p.atkLock - dt);
@@ -2842,15 +3026,17 @@ export class GameScene extends Phaser.Scene {
   private updateHoverLoot(dt: number) {
     const cam = this.cameras.main;
     const ptr = this.input.activePointer;
+    const wpt = cam.getWorldPoint(ptr.x, ptr.y);
+    const zBoost = 1 / Math.max(0.55, cam.zoom || 1);
     const candidates: HoverCandidate[] = [];
 
     if (this.orb) {
       candidates.push({
         id: `orb_${this.orb.reward}`,
         kind: 'orb',
-        screenX: px(this.orb.x, this.orb.y) - cam.scrollX,
-        screenY: py(this.orb.x, this.orb.y) - 36 - cam.scrollY,
-        radius: 64,
+        screenX: px(this.orb.x, this.orb.y),
+        screenY: py(this.orb.x, this.orb.y) - 36,
+        radius: 64 * zBoost,
         looted: false,
       });
     }
@@ -2859,9 +3045,9 @@ export class GameScene extends Phaser.Scene {
       candidates.push({
         id: lc.id,
         kind: 'cache',
-        screenX: px(lc.x, lc.y) - cam.scrollX,
-        screenY: py(lc.x, lc.y) - 18 - cam.scrollY,
-        radius: 62,
+        screenX: px(lc.x, lc.y),
+        screenY: py(lc.x, lc.y) - 18,
+        radius: 62 * zBoost,
         looted: lc.looted,
       });
     }
@@ -2870,9 +3056,9 @@ export class GameScene extends Phaser.Scene {
       candidates.push({
         id: cp.id,
         kind: 'corpse',
-        screenX: px(cp.x, cp.y) - cam.scrollX,
-        screenY: py(cp.x, cp.y) - 8 - cam.scrollY,
-        radius: 60,
+        screenX: px(cp.x, cp.y),
+        screenY: py(cp.x, cp.y) - 8,
+        radius: 60 * zBoost,
         looted: cp.looted,
       });
     }
@@ -2882,14 +3068,32 @@ export class GameScene extends Phaser.Scene {
       candidates.push({
         id: `pot_${pot.id}`,
         kind: 'pot',
-        screenX: px(pot.x, pot.y) - cam.scrollX,
-        screenY: py(pot.x, pot.y) - 16 - cam.scrollY,
-        radius: 44,
+        screenX: px(pot.x, pot.y),
+        screenY: py(pot.x, pot.y) - 16,
+        radius: 44 * zBoost,
         looted: false,
       });
     }
 
-    const picked = pickHoveredTarget(ptr.x, ptr.y, candidates);
+    // Proximidad al botín para teléfonos y acción contextual [E]
+    const p = this.pl;
+    let nearUnlooted: LootContainer | null = null;
+    let nearDist = 122;
+    for (const ct of [...this.lootCaches, ...this.corpses]) {
+      if (ct.looted || ct.items.length === 0) continue;
+      const d = Math.hypot(ct.x - p.x, ct.y - p.y);
+      if (d < nearDist) {
+        nearDist = d;
+        nearUnlooted = ct;
+      }
+    }
+    const isNearLoot = !!nearUnlooted || (!!this.orb && Math.hypot(this.orb.x - p.x, this.orb.y - p.y) < 120);
+    if (isNearLoot !== this.lastNearLoot) {
+      this.lastNearLoot = isNearLoot;
+      bus.emit('nearLoot', isNearLoot);
+    }
+
+    const picked = !this.touchControlsOn && !ptr.wasTouch ? pickHoveredTarget(wpt.x, wpt.y, candidates) : null;
     let chosenId: string | null = null;
     if (this.overlayHovered && this.hoveredTargetId) {
       // Mantener anclado el panel mientras el jugador inspecciona o hace clic en sus ranuras
@@ -2899,6 +3103,10 @@ export class GameScene extends Phaser.Scene {
     } else if (picked) {
       chosenId = picked.id;
       this.hoverLingerT = 1.4;
+    } else if (this.touchControlsOn && nearUnlooted && nearUnlooted.id !== this.dismissedLootId) {
+      // En smartphones, acercarse a un relicario o enemigo caído abre suavemente el panel de botín
+      chosenId = nearUnlooted.id;
+      this.hoverLingerT = 0.25;
     } else if (this.hoveredTargetId && this.hoverLingerT > 0) {
       // Breve margen de permanencia al deslizar el cursor desde el botín hacia la esquina inferior izquierda
       this.hoverLingerT = Math.max(0, this.hoverLingerT - dt);
@@ -2906,23 +3114,16 @@ export class GameScene extends Phaser.Scene {
       chosenId = exists && this.hoverLingerT > 0 ? this.hoveredTargetId : null;
     }
 
-    // Interacción rápida con [E] sobre el objetivo bajo el cursor (o el botín cercano a Melinoë)
+    if (this.dismissedLootId && (!nearUnlooted || nearUnlooted.id !== this.dismissedLootId)) {
+      this.dismissedLootId = null;
+    }
+
+    // Interacción rápida con [E] o botón táctil sobre el objetivo activo o el botín cercano
     if (input.edge.interact) {
       if (chosenId) {
         this.claimLootTarget(chosenId);
-      } else {
-        const p = this.pl;
-        let near: LootContainer | null = null;
-        let nearD = 118;
-        for (const ct of [...this.lootCaches, ...this.corpses]) {
-          if (ct.looted || ct.items.length === 0) continue;
-          const d = Math.hypot(ct.x - p.x, ct.y - p.y);
-          if (d < nearD) {
-            nearD = d;
-            near = ct;
-          }
-        }
-        if (near) this.claimLootTarget(near.id);
+      } else if (nearUnlooted) {
+        this.claimLootTarget(nearUnlooted.id);
       }
     }
 
@@ -3411,14 +3612,9 @@ export class GameScene extends Phaser.Scene {
     const l = Math.hypot(sv.x, sv.y) || 1;
     this.camZone.setPosition(sx + (sv.x / l) * 85, sy - 42 + (sv.y / l) * 48);
 
-    // parallax: siluetas de primer plano (abajo), dosel (arriba) y neblina a la deriva
+    // parallax: fondo, siluetas de primer plano (abajo), dosel (arriba) y neblina a la deriva
     const cam = this.cameras.main;
-    if (this.fgLayer) {
-      this.fgLayer.setPosition(-300 - cam.scrollX * 0.14, VIEW_H + 100 - 450);
-    }
-    if (this.canopyLayer) {
-      this.canopyLayer.setPosition(-200 - cam.scrollX * 0.1, -100);
-    }
+    this.positionBackdropLayers(cam);
     const mistMul = this.atmoFX ? 0.24 : 1;
     if (this.mistA) {
       this.mistA.setPosition(OX + Math.sin(T * 0.14) * 180, OY + 300 + Math.cos(T * 0.1) * 18);
@@ -3483,8 +3679,12 @@ export class GameScene extends Phaser.Scene {
   private syncAtmosphereShader(cam: Phaser.Cameras.Scene2D.Camera, plSx: number, plSy: number, magicFlare: number) {
     const fx = this.atmoFX;
     if (!fx) return;
-    const scrollX = cam.scrollX;
-    const scrollY = cam.scrollY;
+    const wv = cam.worldView;
+    const viewX = wv.x;
+    const viewY = wv.y;
+    const viewW = Math.max(1, wv.width);
+    const viewH = Math.max(1, wv.height);
+    const radScale = clamp(900 / viewH, 0.65, 1.25);
     const lights = this.lightCandidates;
     const beams = this.beamCandidates;
     lights.length = 0;
@@ -3494,9 +3694,9 @@ export class GameScene extends Phaser.Scene {
     const plHex = magicFlare > 0.2 ? 0x76ffd4 : 0xffd28c;
     const [pr, pg, pb] = hexToRgbNorm(plHex);
     lights.push({
-      screenX: plSx - scrollX,
-      screenY: plSy - 46 - scrollY,
-      radius: 0.37 + magicFlare * 0.11,
+      screenX: plSx - viewX,
+      screenY: plSy - 46 - viewY,
+      radius: (0.37 + magicFlare * 0.11) * radScale,
       intensity: 0.88 + magicFlare * 0.38,
       r: pr,
       g: pg,
@@ -3512,9 +3712,9 @@ export class GameScene extends Phaser.Scene {
       const fade = clamp((rg.life - rg.t) / 0.6, 0, 1) * clamp(rg.t / 0.15, 0, 1);
       const [rr, rg2, rb] = hexToRgbNorm(rg.omega ? 0xffe27a : 0x4ef5a8);
       lights.push({
-        screenX: px(rg.x, rg.y) - scrollX,
-        screenY: py(rg.x, rg.y) - 18 - scrollY,
-        radius: 0.36 + (rg.r / 380) * 0.22,
+        screenX: px(rg.x, rg.y) - viewX,
+        screenY: py(rg.x, rg.y) - 18 - viewY,
+        radius: (0.36 + (rg.r / 380) * 0.22) * radScale,
         intensity: (rg.omega ? 1.55 : 1.28) * fade,
         r: rr,
         g: rg2,
@@ -3529,9 +3729,9 @@ export class GameScene extends Phaser.Scene {
     if (this.orb) {
       const [or, og, ob] = hexToRgbNorm(GODS[this.orb.reward]?.hex ?? 0xffdf7a);
       lights.push({
-        screenX: px(this.orb.x, this.orb.y) - scrollX,
-        screenY: py(this.orb.x, this.orb.y) - 42 - scrollY,
-        radius: 0.42,
+        screenX: px(this.orb.x, this.orb.y) - viewX,
+        screenY: py(this.orb.x, this.orb.y) - 42 - viewY,
+        radius: 0.42 * radScale,
         intensity: 1.25,
         r: or,
         g: og,
@@ -3547,9 +3747,9 @@ export class GameScene extends Phaser.Scene {
       const sl = this.spellLights[i];
       const k = clamp(sl.life / sl.maxLife, 0, 1);
       lights.push({
-        screenX: px(sl.wx, sl.wy) - scrollX,
-        screenY: py(sl.wx, sl.wy) - sl.liftY - scrollY,
-        radius: sl.radius * (0.72 + 0.28 * k),
+        screenX: px(sl.wx, sl.wy) - viewX,
+        screenY: py(sl.wx, sl.wy) - sl.liftY - viewY,
+        radius: sl.radius * (0.72 + 0.28 * k) * radScale,
         intensity: sl.intensity * k * k,
         r: sl.r,
         g: sl.g,
@@ -3565,9 +3765,9 @@ export class GameScene extends Phaser.Scene {
     for (let i = 0; i < Math.min(3, this.bolts.length); i++) {
       const bl = this.bolts[i];
       lights.push({
-        screenX: px(bl.x, bl.y) - scrollX,
-        screenY: py(bl.x, bl.y) - 52 - scrollY,
-        radius: 0.25,
+        screenX: px(bl.x, bl.y) - viewX,
+        screenY: py(bl.x, bl.y) - 52 - viewY,
+        radius: 0.25 * radScale,
         intensity: 0.95,
         r: br,
         g: bg,
@@ -3583,12 +3783,12 @@ export class GameScene extends Phaser.Scene {
       const [mr, mg, mb] = hexToRgbNorm(this.biome.magic);
       for (const s of ['E', 'W'] as const) {
         const anchor = this.chamber.doors[s];
-        const dsx = px(anchor.x, anchor.y) - scrollX;
-        const dsy = py(anchor.x, anchor.y) - 82 - scrollY;
+        const dsx = px(anchor.x, anchor.y) - viewX;
+        const dsy = py(anchor.x, anchor.y) - 82 - viewY;
         lights.push({
           screenX: dsx,
           screenY: dsy,
-          radius: 0.42,
+          radius: 0.42 * radScale,
           intensity: 1.22,
           r: mr,
           g: mg,
@@ -3600,7 +3800,7 @@ export class GameScene extends Phaser.Scene {
         beams.push({
           screenX: dsx,
           screenY: dsy + 48,
-          width: 0.08,
+          width: 0.08 * radScale,
           intensity: 0.95,
         });
       }
@@ -3611,9 +3811,9 @@ export class GameScene extends Phaser.Scene {
       const tc = this.chamber.torches[i];
       const [tr, tg, tb] = hexToRgbNorm(tc.color ?? this.biome.torchTint);
       lights.push({
-        screenX: px(tc.x, tc.y) - scrollX,
-        screenY: py(tc.x, tc.y) - (tc.kind === 'lantern' ? 118 : 48) - scrollY,
-        radius: tc.radius ?? 0.33,
+        screenX: px(tc.x, tc.y) - viewX,
+        screenY: py(tc.x, tc.y) - (tc.kind === 'lantern' ? 118 : 48) - viewY,
+        radius: (tc.radius ?? 0.33) * radScale,
         intensity: (tc.intensity ?? 1.06) * 0.82,
         r: tr,
         g: tg,
@@ -3630,9 +3830,9 @@ export class GameScene extends Phaser.Scene {
       const lc = this.lootCaches[i];
       if (lc.looted) continue;
       lights.push({
-        screenX: px(lc.x, lc.y) - scrollX,
-        screenY: py(lc.x, lc.y) - 22 - scrollY,
-        radius: 0.17,
+        screenX: px(lc.x, lc.y) - viewX,
+        screenY: py(lc.x, lc.y) - 22 - viewY,
+        radius: 0.17 * radScale,
         intensity: 0.38,
         r: lr,
         g: lg,
@@ -3647,19 +3847,19 @@ export class GameScene extends Phaser.Scene {
     for (let i = 0; i < this.chamber.beams.length; i++) {
       const bm = this.chamber.beams[i];
       beams.push({
-        screenX: px(bm.x, bm.y) - scrollX,
-        screenY: py(bm.x, bm.y) - scrollY,
-        width: bm.width,
+        screenX: px(bm.x, bm.y) - viewX,
+        screenY: py(bm.x, bm.y) - viewY,
+        width: bm.width * radScale,
         intensity: bm.intensity,
       });
     }
 
-    const packedL = packLightUniforms(lights, this.t, VIEW_W, VIEW_H, this.lightPosBuf, this.lightColBuf);
-    const packedB = packBeamUniforms(beams, VIEW_W, VIEW_H, this.beamBuf);
+    const packedL = packLightUniforms(lights, this.t, viewW, viewH, this.lightPosBuf, this.lightColBuf);
+    const packedB = packBeamUniforms(beams, viewW, viewH, this.beamBuf);
     fx.setFrameState(
       this.t,
-      scrollX / VIEW_W,
-      scrollY / VIEW_H,
+      viewX / viewW,
+      viewY / viewH,
       packedL.count,
       packedL.posParam,
       packedL.color,
@@ -3670,17 +3870,18 @@ export class GameScene extends Phaser.Scene {
 
   private ambient() {
     const cam = this.cameras.main;
+    const wv = cam.worldView;
     const b = this.biome;
     const rate = b.ambient === 'petals' ? 0.35 : b.ambient === 'motes' ? 0.3 : 0.22;
     if (Math.random() > rate) return;
-    const x = cam.scrollX + Math.random() * cam.width,
-      y = cam.scrollY + Math.random() * cam.height;
+    const x = wv.x + Math.random() * wv.width,
+      y = wv.y + Math.random() * wv.height;
     if (b.ambient === 'motes') {
       this.part(x, y, { key: 'glow', tint: 0xb8a6d8, vx: rnd(-6, 6), vy: rnd(-16, -6), life: rnd(2, 3.5), s0: 0.12, s1: 0.05, a0: 0.5, a1: 0, depth: 7000 });
     } else if (b.ambient === 'foam') {
-      this.part(x, cam.scrollY - 10, { key: 'glow', tint: 0xbfe6e2, vx: rnd(-10, 10), vy: rnd(70, 120), life: rnd(1.5, 2.5), s0: 0.08, s1: 0.1, a0: 0.45, a1: 0, depth: 7000, add: false });
+      this.part(x, wv.y - 10, { key: 'glow', tint: 0xbfe6e2, vx: rnd(-10, 10), vy: rnd(70, 120), life: rnd(1.5, 2.5), s0: 0.08, s1: 0.1, a0: 0.45, a1: 0, depth: 7000, add: false });
     } else {
-      this.part(x, cam.scrollY - 10, { key: 'spark', tint: 0xe8e0d8, vx: rnd(10, 40), vy: rnd(28, 50), life: rnd(3, 5), s0: 0.22, s1: 0.18, a0: 0.8, a1: 0, rot: Math.random() * TAU, spin: rnd(-2, 2), depth: 7000, add: false });
+      this.part(x, wv.y - 10, { key: 'spark', tint: 0xe8e0d8, vx: rnd(10, 40), vy: rnd(28, 50), life: rnd(3, 5), s0: 0.22, s1: 0.18, a0: 0.8, a1: 0, rot: Math.random() * TAU, spin: rnd(-2, 2), depth: 7000, add: false });
     }
   }
 
