@@ -11,13 +11,14 @@ import { DIALOGUES, SPEAKER_META, dialogueState, BARKS } from '../dialogue';
 import type { BarkKey } from '../dialogue';
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+const pts = (arr: [number, number][]) => arr.map(([x, y]) => ({ x, y }));
 const FONT_T = 'Cinzel, Georgia, serif';
 const FONT_N = 'Rajdhani, Arial, sans-serif';
 // Raíl de habilidades (estilo Hades: columna en el borde izquierdo)
 const SLOT_X = 50;
-const SLOT_S = 64;
-const SLOT_GAP = 16;
-const SLOT_Y0 = 320;
+const SLOT_S = 56;
+const SLOT_GAP = 20;
+const SLOT_Y0 = 140;
 
 export class UIScene extends Phaser.Scene {
   private g!: Phaser.GameObjects.Graphics;
@@ -208,55 +209,107 @@ export class UIScene extends Phaser.Scene {
     }
   }
 
-  /** Marco de contenedor sobrio con borde sutil */
-  private frame(g: Phaser.GameObjects.Graphics, x: number, y: number, w: number, h: number, col: number, alpha = 0.92) {
-    g.fillStyle(0x060a0d, alpha);
+  /** Marco de hierro forjado y bronce envejecido con remaches */
+  private frame(g: Phaser.GameObjects.Graphics, x: number, y: number, w: number, h: number, col: number, alpha = 0.94) {
+    g.fillStyle(0x020406, 0.72);
+    g.fillRect(x - 2, y - 2, w + 4, h + 4);
+    g.fillStyle(0x070a0f, alpha);
     g.fillRect(x, y, w, h);
-    g.lineStyle(1.5, col, 0.75);
+    g.lineStyle(1.8, col, 0.85);
     g.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    g.lineStyle(1, 0xe2c176, 0.16);
+    g.strokeRect(x + 3, y + 3, w - 6, h - 6);
+    g.fillStyle(0xe2c176, 0.78);
+    for (const [rx, ry] of [
+      [x + 3.5, y + 3.5],
+      [x + w - 3.5, y + 3.5],
+      [x + 3.5, y + h - 3.5],
+      [x + w - 3.5, y + h - 3.5],
+    ]) {
+      g.fillCircle(rx, ry, 1.8);
+    }
   }
 
-  /** Barra de recurso con bisel en el extremo derecho (estilo Hades) */
+  /** Barra de recurso forjada con bisel metálico y profundidad líquida */
   private statBar(g: Phaser.GameObjects.Graphics, x: number, y: number, w: number, h: number, edge: number, frac: number, trailFrac: number, fill: number, hi: number) {
-    const bevel = 12;
-    // fondo
-    g.fillStyle(0x05080b, 0.96);
-    g.fillPoints([
-      [x, y],
-      [x + w - bevel, y],
-      [x + w, y + h],
-      [x, y + h],
-    ], true);
+    const bevel = 13;
+    // sombra exterior de tinta
+    g.fillStyle(0x020306, 0.88);
+    g.fillPoints(
+      pts([
+        [x - 2, y - 2],
+        [x + w - bevel + 2, y - 2],
+        [x + w + 3, y + h + 2],
+        [x - 2, y + h + 2],
+      ]),
+      true,
+    );
+    // fondo de obsidiana
+    g.fillStyle(0x06080d, 0.96);
+    g.fillPoints(
+      pts([
+        [x, y],
+        [x + w - bevel, y],
+        [x + w, y + h],
+        [x, y + h],
+      ]),
+      true,
+    );
     // fantasma de daño
     if (trailFrac > frac + 0.005) {
       const tw = Math.max(6, (w - bevel) * trailFrac);
-      g.fillStyle(0xd8d3c8, 0.5);
-      g.fillPoints([
-        [x + 1, y + 1],
-        [x + tw, y + 1],
-        [x + tw + bevel * 0.8, y + h - 1],
-        [x + 1, y + h - 1],
-      ], true);
+      g.fillStyle(0xe0d6c2, 0.55);
+      g.fillPoints(
+        pts([
+          [x + 1, y + 1],
+          [x + tw, y + 1],
+          [x + tw + bevel * 0.8, y + h - 1],
+          [x + 1, y + h - 1],
+        ]),
+        true,
+      );
     }
-    // relleno
-    const fw = Math.max(6, (w - bevel) * frac);
-    g.fillStyle(fill, 1);
-    g.fillPoints([
-      [x + 1, y + 1],
-      [x + fw, y + 1],
-      [x + fw + bevel * 0.8, y + h - 1],
-      [x + 1, y + h - 1],
-    ], true);
-    g.fillStyle(hi, 0.4);
-    g.fillRect(x + 1, y + 1, fw, 4);
-    // borde
-    g.lineStyle(1.5, edge, 0.9);
-    g.strokePoints([
-      [x + 0.5, y + 0.5],
-      [x + w - bevel + 0.5, y + 0.5],
-      [x + w - 0.5, y + h - 0.5],
-      [x + 0.5, y + h - 0.5],
-    ], true);
+    // relleno principal
+    if (frac > 0.004) {
+      const fw = Math.max(6, (w - bevel) * frac);
+      g.fillStyle(fill, 1);
+      g.fillPoints(
+        pts([
+          [x + 1, y + 1],
+          [x + fw, y + 1],
+          [x + fw + bevel * 0.8, y + h - 1],
+          [x + 1, y + h - 1],
+        ]),
+        true,
+      );
+      // sombra inferior interior para volumen
+      g.fillStyle(0x05060a, 0.34);
+      g.fillRect(x + 1, y + h - 7, fw + bevel * 0.45, 6);
+      // brillo superior especular
+      g.fillStyle(hi, 0.48);
+      g.fillRect(x + 2, y + 2, Math.max(2, fw - 2), 4);
+      g.fillStyle(0xffffff, 0.25);
+      g.fillRect(x + 2, y + 2, Math.max(2, fw - 2), 1.5);
+    }
+    // marcas sutiles de graduación metálica
+    g.lineStyle(1, 0x05060a, 0.42);
+    for (let k = 1; k <= 3; k++) {
+      const tx = x + ((w - bevel) * k) / 4;
+      g.lineBetween(tx, y + 2, tx + 3, y + h - 2);
+    }
+    // borde de hierro y filo dorado superior
+    g.lineStyle(2, edge, 0.95);
+    g.strokePoints(
+      pts([
+        [x + 0.5, y + 0.5],
+        [x + w - bevel + 0.5, y + 0.5],
+        [x + w - 0.5, y + h - 0.5],
+        [x + 0.5, y + h - 0.5],
+      ]),
+      true,
+    );
+    g.lineStyle(1, 0xe2c176, 0.48);
+    g.lineBetween(x + 2, y + 1, x + w - bevel - 1, y + 1);
   }
 
   private drawBars(g: Phaser.GameObjects.Graphics, dt: number) {
@@ -265,45 +318,76 @@ export class UIScene extends Phaser.Scene {
       h = 26;
     this.hpTrail += (run.hp - this.hpTrail) * Math.min(1, dt / 350);
 
-    // Magia (arriba, turquesa)
-    this.statBar(g, x, 840, w, h, 0x2f6b7a, clamp(run.mag / run.maxMag, 0, 1), 0, 0x3f88a0, 0x9fd8e8);
+    // Magia (arriba, turquesa arcano)
+    this.statBar(g, x, 840, w, h, 0x3b7f92, clamp(run.mag / run.maxMag, 0, 1), 0, 0x37829c, 0xa8e8f8);
     this.tMag.setText(`${Math.floor(run.mag)} / ${run.maxMag}`);
-    // ícono: pentágono (Magia del Inframundo)
-    g.lineStyle(2, 0x7fd8e8, 0.95);
-    g.strokeCircle(x - 22, 853, 13);
-    g.lineStyle(1.6, 0x7fd8e8, 0.9);
+    // engarce metálico + pentagrama arcano
+    g.fillStyle(0x05070b, 0.96);
+    g.fillCircle(x - 22, 853, 16);
+    g.lineStyle(2.2, 0xc8a45c, 0.85);
+    g.strokeCircle(x - 22, 853, 16);
+    g.lineStyle(1.6, 0x7fd8e8, 0.95);
+    g.strokeCircle(x - 22, 853, 12.2);
     for (let i = 0; i < 5; i++) {
       const a = -Math.PI / 2 + (i * 4 * Math.PI) / 5;
       g.lineBetween(x - 22, 853, x - 22 + Math.cos(a) * 10, 853 + Math.sin(a) * 10);
     }
 
-    // Salud (abajo, rojo)
-    this.statBar(g, x, 874, w, h, 0x6e2028, clamp(run.hp / run.maxHp, 0, 1), clamp(this.hpTrail / run.maxHp, 0, 1), 0xb02a38, 0xff8a94);
+    // Salud (abajo, carmesí profundo)
+    this.statBar(g, x, 874, w, h, 0x8a2c38, clamp(run.hp / run.maxHp, 0, 1), clamp(this.hpTrail / run.maxHp, 0, 1), 0xb42739, 0xff929e);
     this.tHp.setText(`${Math.ceil(run.hp)} / ${run.maxHp}`);
-    // ícono: corazón (polígono)
-    g.fillStyle(0xd8333f, 1);
-    g.fillPoints([
-      [x - 22, 891],
-      [x - 33, 880],
-      [x - 30, 869],
-      [x - 22, 873],
-      [x - 14, 869],
-      [x - 11, 880],
-    ], true);
-    g.lineStyle(1.2, 0x07090d, 1);
+    // engarce metálico + corazón esmaltado
+    g.fillStyle(0x05070b, 0.96);
+    g.fillCircle(x - 22, 887, 16);
+    g.lineStyle(2.2, 0xc8a45c, 0.85);
+    g.strokeCircle(x - 22, 887, 16);
+    const heartPts = pts([
+      [x - 22, 896],
+      [x - 32, 886],
+      [x - 29, 877],
+      [x - 22, 881],
+      [x - 15, 877],
+      [x - 12, 886],
+    ]);
+    g.fillStyle(0xdc3142, 1);
+    g.fillPoints(heartPts, true);
+    g.lineStyle(1.5, 0x05060a, 1);
+    g.strokePoints(heartPts, true);
 
-    // Desafío a la Muerte: rombo dorado junto a la barra de salud
+    // Desafío a la Muerte: rombos dorados engastados junto a la barra de salud
     for (let i = 0; i < run.defiance; i++) {
-      const cx = x + w + 26 + i * 20,
+      const cx = x + w + 26 + i * 22,
         cy = 887;
-      g.fillStyle(0xe2c176, 1);
-      g.fillPoints([
-        [cx, cy - 8],
-        [cx + 7, cy],
-        [cx, cy + 8],
-        [cx - 7, cy],
-      ], true);
-      g.lineStyle(1.5, 0x07090d, 1);
+      g.fillStyle(0x05060a, 0.9);
+      g.fillPoints(
+        pts([
+          [cx, cy - 11],
+          [cx + 9.5, cy],
+          [cx, cy + 11],
+          [cx - 9.5, cy],
+        ]),
+        true,
+      );
+      g.fillStyle(0xe6c372, 1);
+      g.fillPoints(
+        pts([
+          [cx, cy - 8.5],
+          [cx + 7.2, cy],
+          [cx, cy + 8.5],
+          [cx - 7.2, cy],
+        ]),
+        true,
+      );
+      g.fillStyle(0xfff4c8, 0.7);
+      g.fillPoints(
+        pts([
+          [cx, cy - 6],
+          [cx + 3, cy - 1],
+          [cx, cy + 1],
+          [cx - 3, cy - 1],
+        ]),
+        true,
+      );
     }
   }
 
@@ -318,55 +402,80 @@ export class UIScene extends Phaser.Scene {
       const cx = x0 + s / 2,
         cy = y + s / 2;
       const ready = i === 0 ? true : i === 1 ? run.mag >= 8 : i === 2 ? run.mag >= 20 : run.blink > 0;
-      const a = ready ? 0.95 : 0.32;
+      const a = ready ? 0.96 : 0.3;
 
-      // panel con esquinas biseladas
-      const b = 9;
-      const panel = [
+      const b = 10;
+      const outer = pts([
+        [x0 + b - 2, y - 2],
+        [x0 + s + 2, y - 2],
+        [x0 + s + 2, y + s - b + 2],
+        [x0 + s - b + 2, y + s + 2],
+        [x0 - 2, y + s + 2],
+        [x0 - 2, y + b - 2],
+      ]);
+      const panel = pts([
         [x0 + b, y],
         [x0 + s, y],
         [x0 + s, y + s - b],
         [x0 + s - b, y + s],
         [x0, y + s],
         [x0, y + b],
-      ];
-      g.fillStyle(0x070b0e, 0.96);
+      ]);
+      // sombra y zócalo de hierro
+      g.fillStyle(0x020306, 0.85);
+      g.fillPoints(outer, true);
+      g.fillStyle(0x070a0f, 0.96);
       g.fillPoints(panel, true);
-      g.lineStyle(2, cols[i], ready ? 0.8 : 0.3);
+      // brillo interno sutil cuando la habilidad está lista
+      if (ready) {
+        g.fillStyle(cols[i], 0.09);
+        g.fillCircle(cx, cy, s * 0.36);
+      }
+      g.lineStyle(2, cols[i], ready ? 0.88 : 0.28);
       g.strokePoints(panel, true);
-      // bisel interior
-      g.lineStyle(1, 0xffffff, 0.06);
+      // filigrana dorada interior y remaches de esquina
+      g.lineStyle(1, 0xe2c176, ready ? 0.26 : 0.08);
       g.strokePoints(
-        [
+        pts([
           [x0 + b + 3, y + 3],
           [x0 + s - 3, y + 3],
           [x0 + s - 3, y + s - b - 3],
           [x0 + s - b - 3, y + s - 3],
           [x0 + 3, y + s - 3],
           [x0 + 3, y + b + 3],
-        ],
-        true
+        ]),
+        true,
       );
+      g.fillStyle(0xe2c176, ready ? 0.75 : 0.25);
+      g.fillCircle(x0 + s - 4, y + 4, 1.8);
+      g.fillCircle(x0 + 4, y + s - 4, 1.8);
 
-      // icono
-      g.lineStyle(3, cols[i], a);
+      // glifo ceremonial de la habilidad
+      g.lineStyle(3.2, cols[i], a);
       g.fillStyle(cols[i], a);
       if (i === 0) {
-        // SYN · Ataque (creciente)
+        // SYN · Ataque (creciente lunar con destello)
         g.beginPath();
-        g.arc(cx - 4, cy, 18, -0.85, 0.85, false);
+        g.arc(cx - 5, cy, 18, -0.92, 0.92, false);
+        g.strokePath();
+        g.lineStyle(1.4, 0xffffff, a * 0.65);
+        g.beginPath();
+        g.arc(cx - 5, cy, 14, -0.7, 0.7, false);
         g.strokePath();
       } else if (i === 1) {
-        // SYN-ACK · Especial (dardo)
-        g.fillTriangle(cx - 17, cy, cx + 7, cy - 8, cx + 7, cy + 8);
+        // SYN-ACK · Especial (punta rúnica)
+        g.fillTriangle(cx - 17, cy, cx + 8, cy - 9, cx + 8, cy + 9);
+        g.fillStyle(0xffffff, a * 0.55);
+        g.fillTriangle(cx - 9, cy, cx + 5, cy - 3.5, cx + 5, cy + 3.5);
       } else if (i === 2) {
-        // ACK · Conjuro (círculo rúnico)
+        // ACK · Conjuro (doble sello rúnico)
         g.strokeCircle(cx, cy, 17);
         g.lineStyle(1.5, cols[i], a);
-        g.strokeCircle(cx, cy, 9);
+        g.strokeCircle(cx, cy, 9.5);
+        g.fillCircle(cx, cy, 3);
       } else {
-        // Blink
-        g.lineStyle(4, cols[i], a);
+        // Blink (doble chevrón veloz)
+        g.lineStyle(3.8, cols[i], a);
         for (const dx of [-8, 6]) {
           g.beginPath();
           g.moveTo(cx + dx - 6, cy - 11);
@@ -378,28 +487,35 @@ export class UIScene extends Phaser.Scene {
 
       // recarga
       if (cds[i] > 0.01) {
-        g.fillStyle(0x000000, 0.7);
-        g.fillPoints([
-          [x0 + 2, y + 2],
-          [x0 + s - 2, y + 2],
-          [x0 + s - 2, y + 2 + (s - 4) * (1 - cds[i])],
-          [x0 + 2, y + 2 + (s - 4) * (1 - cds[i])],
-        ], true);
+        g.fillStyle(0x020306, 0.72);
+        g.fillPoints(
+          pts([
+            [x0 + 2, y + 2],
+            [x0 + s - 2, y + 2],
+            [x0 + s - 2, y + 2 + (s - 4) * (1 - cds[i])],
+            [x0 + 2, y + 2 + (s - 4) * (1 - cds[i])],
+          ]),
+          true,
+        );
       }
 
       // pips de Blink
       if (i === 3) {
         for (let k = 0; k < run.maxBlink; k++) {
-          const px0 = cx - ((run.maxBlink - 1) * 9) + k * 18;
-          g.fillStyle(k < run.blink ? 0x3be0c8 : 0x1a262a, 1);
-          g.fillCircle(px0, y + 8, 3.5);
+          const px0 = cx - (run.maxBlink - 1) * 9 + k * 18;
+          g.fillStyle(k < run.blink ? 0x3be0c8 : 0x182228, 1);
+          g.fillCircle(px0, y + 8, 3.6);
+          if (k < run.blink) {
+            g.lineStyle(1, 0xffffff, 0.55);
+            g.strokeCircle(px0, y + 8, 3.6);
+          }
         }
       }
 
-      // carga Ω (arco dorado)
+      // carga Ω (arco dorado resplandeciente)
       const charge = i === 0 ? run.chargeAtk : i === 1 ? run.chargeSpc : i === 2 ? run.chargeCast : 0;
       if (charge > 0.02) {
-        g.lineStyle(3.5, 0xf5df9e, 1);
+        g.lineStyle(4, 0xf7e19c, 1);
         g.beginPath();
         g.arc(cx, cy, s * 0.68, -Math.PI / 2, -Math.PI / 2 + charge * Math.PI * 2, false);
         g.strokePath();
@@ -408,20 +524,59 @@ export class UIScene extends Phaser.Scene {
   }
 
   private drawTop() {
-    // emblema de sala (arriba-izquierda)
+    // astrolabio de sala (arriba-izquierda) + estandarte discreto para el texto
     const g = this.g;
     const ex = 60,
-      ey = 44;
-    g.fillStyle(0x0a0e13, 0.9);
-    g.fillCircle(ex, ey, 20);
-    g.lineStyle(2, 0xe2c176, 0.9);
-    g.strokeCircle(ex, ey, 20);
-    // pips de sala alrededor del emblema
+      ey = 48;
+    // cinta sutil oscura tras la etiqueta de sala/región
+    g.fillStyle(0x05070c, 0.78);
+    g.fillPoints(
+      pts([
+        [ex + 12, ey - 22],
+        [284, ey - 22],
+        [270, ey + 22],
+        [ex + 12, ey + 22],
+      ]),
+      true,
+    );
+    g.lineStyle(1.2, 0xe2c176, 0.45);
+    g.lineBetween(ex + 16, ey - 21.5, 282, ey - 21.5);
+    g.lineBetween(ex + 16, ey + 21.5, 269, ey + 21.5);
+
+    // medallón astrolabio forjado
+    g.fillStyle(0x020306, 0.92);
+    g.fillCircle(ex, ey, 24);
+    g.fillStyle(0x0a0e16, 0.96);
+    g.fillCircle(ex, ey, 20.5);
+    g.lineStyle(2.2, 0xe2c176, 0.92);
+    g.strokeCircle(ex, ey, 20.5);
+    g.lineStyle(1, 0xe2c176, 0.32);
+    g.strokeCircle(ex, ey, 14.5);
+    // cruz cardinal interior + estrella central
+    g.lineBetween(ex - 11, ey, ex + 11, ey);
+    g.lineBetween(ex, ey - 11, ex, ey + 11);
+    g.fillStyle(0xe2c176, 0.92);
+    g.fillPoints(
+      pts([
+        [ex, ey - 6],
+        [ex + 5, ey],
+        [ex, ey + 6],
+        [ex - 5, ey],
+      ]),
+      true,
+    );
+
+    // pips de progreso orbital alrededor del astrolabio
     for (let i = 0; i < run.totalRooms; i++) {
       const a = -Math.PI / 2 + (i / run.totalRooms) * Math.PI * 2;
       const on = i < run.room;
-      g.fillStyle(on ? 0xe2c176 : 0x3a4148, 1);
-      g.fillCircle(ex + Math.cos(a) * 27, ey + Math.sin(a) * 27, 2.4);
+      const cur = i === run.room - 1;
+      const px0 = ex + Math.cos(a) * 28.5,
+        py0 = ey + Math.sin(a) * 28.5;
+      g.fillStyle(0x030508, 0.9);
+      g.fillCircle(px0, py0, cur ? 4.4 : 3.2);
+      g.fillStyle(on ? 0xf2d27a : 0x3a424d, 1);
+      g.fillCircle(px0, py0, cur ? 3.2 : 2.2);
     }
     this.tRoom.setText(`SALA ${run.room}/${run.totalRooms}`);
     this.tRegion.setText(run.region.toUpperCase());
@@ -484,21 +639,46 @@ export class UIScene extends Phaser.Scene {
 
     this.tBoss.setText(b.name.toUpperCase());
 
-    // Barra de vida del jefe
-    this.frame(g, x, y, w, 18, 0x9e3852);
-    g.fillStyle(0xc22b3d, 1);
-    g.fillRect(x + 2, y + 2, (w - 4) * clamp(b.hp / b.max, 0, 1), 14);
-    g.fillStyle(0xff8a94, 0.4);
-    g.fillRect(x + 2, y + 2, (w - 4) * clamp(b.hp / b.max, 0, 1), 4);
+    // Barra monumental de vida del jefe con remates góticos dorados
+    this.frame(g, x, y, w, 20, 0xc44868);
+    // Remates alados izquierda y derecha
+    g.fillStyle(0xe2c176, 0.9);
+    g.fillPoints(
+      pts([
+        [x - 16, y + 10],
+        [x - 2, y + 2],
+        [x - 2, y + 18],
+      ]),
+      true,
+    );
+    g.fillPoints(
+      pts([
+        [x + w + 16, y + 10],
+        [x + w + 2, y + 2],
+        [x + w + 2, y + 18],
+      ]),
+      true,
+    );
+    const bw = (w - 6) * clamp(b.hp / b.max, 0, 1);
+    if (bw > 0) {
+      g.fillStyle(0xb82238, 1);
+      g.fillRect(x + 3, y + 3, bw, 14);
+      g.fillStyle(0x4c0a16, 0.45);
+      g.fillRect(x + 3, y + 12, bw, 5);
+      g.fillStyle(0xff96a2, 0.45);
+      g.fillRect(x + 3, y + 3, bw, 4);
+    }
 
     // Escudo Firewall si aplica
     if (b.maxArmor > 0) {
-      g.fillStyle(0x060a0d, 0.9);
-      g.fillRect(x, y + 22, w, 8);
-      g.fillStyle(0x59e6ff, 1);
-      g.fillRect(x + 1, y + 23, (w - 2) * clamp(b.armor / b.maxArmor, 0, 1), 6);
-      g.lineStyle(1, 0x59e6ff, 0.5);
-      g.strokeRect(x + 0.5, y + 22.5, w - 1, 7);
+      g.fillStyle(0x05080d, 0.94);
+      g.fillRect(x, y + 24, w, 9);
+      g.fillStyle(0x4edbff, 1);
+      g.fillRect(x + 2, y + 25.5, (w - 4) * clamp(b.armor / b.maxArmor, 0, 1), 6);
+      g.fillStyle(0xffffff, 0.4);
+      g.fillRect(x + 2, y + 25.5, (w - 4) * clamp(b.armor / b.maxArmor, 0, 1), 2);
+      g.lineStyle(1.2, 0x59e6ff, 0.65);
+      g.strokeRect(x + 0.5, y + 24.5, w - 1, 8);
     }
   }
 
@@ -732,18 +912,34 @@ export class UIScene extends Phaser.Scene {
       const cx = VIEW_W / 2 + (i - 1) * 360,
         cy = 480;
 
-      // Carta de piedra limpia
-      const bg = this.add
-        .rectangle(0, 0, 320, 480, 0x090e12, 0.98)
-        .setStrokeStyle(2, Phaser.Display.Color.HexStringToColor(rar.color).color);
+      // Carta ceremonial de piedra oscura con filigrana metálica
+      const rarHex = Phaser.Display.Color.HexStringToColor(rar.color).color;
+      const bg = this.add.rectangle(0, 0, 320, 480, 0x090d13, 0.98).setStrokeStyle(2.2, rarHex);
+      const orn = this.add.graphics();
+      orn.lineStyle(1, 0xe2c176, 0.28);
+      orn.strokeRect(-149, -229, 298, 458);
+      // Esquineros de oro bruñido
+      orn.fillStyle(0xe2c176, 0.85);
+      for (const [rx, ry] of [
+        [-149, -229],
+        [149, -229],
+        [-149, 229],
+        [149, 229],
+      ]) {
+        orn.fillCircle(rx, ry, 3.2);
+      }
+      // Línea divisoria ornamental bajo la rareza
+      orn.lineStyle(1.2, rarHex, 0.45);
+      orn.lineBetween(-90, -14, 90, -14);
+      const aura = this.add.image(0, -130, 'glow').setTint(gd.hex).setBlendMode(Phaser.BlendModes.ADD).setScale(1.45).setAlpha(0.28);
 
-      const ico = this.add.image(0, -130, 'ico_' + ch.def.god).setScale(0.85);
+      const ico = this.add.image(0, -130, 'ico_' + ch.def.god).setScale(0.88);
       const tg = this.txt(0, -56, gd.name.toUpperCase(), 16, gd.color, FONT_T, '700').setOrigin(0.5);
       const tr = this.txt(0, -32, rar.name.toUpperCase(), 13, rar.color, FONT_N, '700').setOrigin(0.5);
-      const tt = this.txt(0, 10, ch.def.title, 22, '#f5df9e', FONT_T, '700').setOrigin(0.5).setWordWrapWidth(280).setAlign('center');
+      const tt = this.txt(0, 12, ch.def.title, 22, '#f5df9e', FONT_T, '700').setOrigin(0.5).setWordWrapWidth(280).setAlign('center');
 
       const td = this.add
-        .text(0, 52, ch.def.desc(rar.v), {
+        .text(0, 56, ch.def.desc(rar.v), {
           fontFamily: FONT_N,
           fontStyle: '600',
           fontSize: '18px',
@@ -757,7 +953,7 @@ export class UIScene extends Phaser.Scene {
 
       const tk = this.txt(0, 205, `[ ${i + 1} ]`, 18, '#e2c176', FONT_T, '700').setOrigin(0.5);
 
-      const c = this.add.container(cx, cy, [bg, ico, tg, tr, tt, td, tk]);
+      const c = this.add.container(cx, cy, [bg, orn, aura, ico, tg, tr, tt, td, tk]);
       bg.setInteractive({ useHandCursor: true });
       bg.on('pointerover', () => (this.sel = i));
       bg.on('pointerdown', () => this.choose(i));

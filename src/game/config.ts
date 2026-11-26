@@ -6,15 +6,15 @@
 export const VIEW_W = 1600;
 export const VIEW_H = 900;
 
-export const WORLD = 1000; // lado del plano de la arena (unidades de mundo)
-export const K = 0.72; // escala isométrica
-export const OX = 880; // origen en pantalla del vértice superior de la arena
-export const OY = 300;
+export const WORLD = 1480; // extensión lógica de las cámaras orgánicas (unidades de mundo)
+export const K = 0.72; // escala isométrica (proporción de personajes intacta)
+export const OX = 1280; // origen en pantalla del vértice norte de la cámara
+export const OY = 360;
 export const WALL_H = 230;
-export const MAP_W = 1760;
-export const MAP_H = 1100;
+export const MAP_W = 2560;
+export const MAP_H = 1520;
 
-export const BMIN = 62; // límites caminables
+export const BMIN = 62; // margen mínimo heredado de seguridad
 export const BMAX = WORLD - 62;
 
 export const px = (x: number, y: number) => OX + (x - y) * K;

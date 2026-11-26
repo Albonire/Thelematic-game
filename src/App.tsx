@@ -5,6 +5,7 @@ import { flags, sfx, pose } from './game/services';
 import Drawer from './ui/Drawer';
 import type { Tab } from './ui/Drawer';
 import CamWindow from './ui/CamWindow';
+import LootOverlay from './ui/LootOverlay';
 
 const titleBg = `${import.meta.env.BASE_URL}images/title-bg.jpg`;
 
@@ -45,18 +46,38 @@ export default function App() {
     if (startedRef.current) bus.emit('pause', false);
   }, []);
 
-  const start = () => {
-    if (!ready) return;
+  const start = useCallback(() => {
+    if (!flags.ready) return;
     sfx.init();
     bus.emit('start');
     setStarted(true);
     setTitle(false);
-  };
+    document.body.dataset.state = 'playing';
+  }, []);
+
+  useEffect(() => {
+    document.body.dataset.state = title ? 'title' : drawer ? 'paused' : 'playing';
+  }, [title, drawer]);
+
+  useEffect(() => {
+    if (!ready || !title) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('autostart') === '1') {
+      start();
+    }
+  }, [ready, title, start]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       const typing = !!t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
+      if (!startedRef.current && !drawerRef.current && !typing && (e.code === 'Enter' || e.code === 'Space')) {
+        if (flags.ready) {
+          e.preventDefault();
+          start();
+        }
+        return;
+      }
       if (e.code === 'Escape' || (e.code === 'KeyP' && !typing)) {
         if (!startedRef.current && !drawerRef.current) return;
         if (drawerRef.current) closeDrawer();
@@ -80,7 +101,7 @@ export default function App() {
       window.removeEventListener('keydown', onKey);
       off();
     };
-  }, [openDrawer, closeDrawer]);
+  }, [openDrawer, closeDrawer, start]);
 
   return (
     <div className="fixed inset-0 overflow-hidden bg-[#030608] font-ui select-none">
@@ -133,8 +154,12 @@ export default function App() {
             {/* Fila compacta de botones principales */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
+                data-start="true"
                 disabled={!ready}
-                onClick={start}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  start();
+                }}
                 className="px-8 py-3.5 bg-gradient-to-b from-[#2e2617] to-[#141008] border border-gold text-gold-bright font-title font-bold text-lg tracking-[0.15em] rounded transition hover:border-gold-bright hover:bg-[#2e2617] active:scale-[0.98] disabled:opacity-40 cursor-pointer shadow-lg shadow-black/60"
               >
                 {ready ? 'COMENZAR DESCENSO' : 'CARGANDO RECURSOS…'}
@@ -165,6 +190,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* ───── Inventario reactivo de botín y restos caídos (inferior izquierda) ───── */}
+      {started && !drawer && <LootOverlay />}
 
       {/* ───── Barra flotante mínima in-game ───── */}
       {started && !drawer && (

@@ -197,6 +197,7 @@ export interface RunState {
   chargeSpc: number;
   mods: Mods;
   taken: { id: string; god: string; rarity: number }[];
+  satchel: { itemId: string; name: string; icon: string; rarity: string; count: number }[];
   defiance: number;
   stats: { established: number; kills: number; rst: number; dmgTaken: number; time: number; hits: number };
   boss: { name: string; hp: number; max: number; armor: number; maxArmor: number } | null;
@@ -228,6 +229,7 @@ export const newRun = (): RunState => ({
   chargeSpc: 0,
   mods: newMods(),
   taken: [],
+  satchel: [],
   defiance: 1,
   stats: { established: 0, kills: 0, rst: 0, dmgTaken: 0, time: 0, hits: 0 },
   boss: null,

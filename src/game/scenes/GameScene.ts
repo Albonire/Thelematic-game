@@ -6,15 +6,38 @@
 //  (daño ×3, rompe el Firewall y explota en cadena).
 // ───────────────────────────────────────────────────────────────
 import Phaser from 'phaser';
-import { WORLD, K, OX, OY, WALL_H, MAP_W, MAP_H, VIEW_H, BMIN, BMAX, px, py, toWorld, screenDirToWorld, worldDirToScreen, DOORS, HEX } from '../config';
+import { WORLD, K, OX, OY, MAP_W, MAP_H, VIEW_W, VIEW_H, px, py, toWorld, screenDirToWorld, worldDirToScreen, HEX } from '../config';
 import { ORIGINS, BIOMES } from '../art_env';
 import type { Biome, BiomeId } from '../art_env';
+import { drawChamberTerrain } from '../art_chamber';
+import { getChamber, clampToChamber, isWalkable, sampleWalkablePoint } from '../chambers';
+import type { ChamberShape, ChamberObst } from '../chambers';
+import { AtmospherePostFX, ATMOSPHERE_PIPELINE_KEY } from '../shaders/AtmospherePostFX';
+import {
+  BIOME_ATMOSPHERE,
+  MAX_SHADER_LIGHTS,
+  MAX_SHADER_BEAMS,
+  hexToRgbNorm,
+  packLightUniforms,
+  packBeamUniforms,
+  stepTransientLights,
+} from '../shaders/lighting';
+import type { ShaderLightInput, ShaderBeamInput, TransientSpellLight } from '../shaders/lighting';
 import { GODS } from '../art_chars';
 import { input, sfx } from '../services';
 import { bus } from '../bus';
 import { run, resetRun, BOONS, RARITY } from '../state';
 import type { BoonChoice, RewardKey } from '../state';
 import { dialogueState } from '../dialogue';
+import {
+  createEnemyCorpseLoot,
+  createChamberCacheLoot,
+  createOrbInspectTarget,
+  createPotInspectTarget,
+  applyLootItem,
+  pickHoveredTarget,
+} from '../loot';
+import type { HoverCandidate, HoverTargetSnapshot, LootIconKey, LootItem } from '../loot';
 
 const SQ2 = Math.SQRT2;
 const TAU = Math.PI * 2;
@@ -48,243 +71,7 @@ const ROOMS: RoomCfg[] = [
   { name: 'Altar del Lamento', sub: 'Campos de Lamento · Guardián', biome: 'fields', layout: 2, waves: [['boss']], boss: 'phantom' },
 ];
 
-interface Obst {
-  x: number;
-  y: number;
-  r: number;
-  key: string;
-  scale?: number;
-}
-interface Deco {
-  key: string;
-  x: number;
-  y: number;
-  scale?: number;
-  flip?: boolean;
-  lift?: number;
-}
-interface HazardDef {
-  type: 'vent' | 'miasma';
-  x: number;
-  y: number;
-}
-interface Layout {
-  obst: Obst[];
-  deco: Deco[];
-  hazards: HazardDef[];
-}
-
-const LAYOUTS: Record<BiomeId, Layout[]> = {
-  erebus: [
-    {
-      obst: [
-        { x: 320, y: 320, r: 40, key: 'tree' },
-        { x: 690, y: 690, r: 40, key: 'tree' },
-      ],
-      deco: [
-        { key: 'casket', x: 160, y: 40 },
-        { key: 'casket', x: 40, y: 160, flip: true },
-        { key: 'casket', x: 860, y: 40 },
-        { key: 'shrooms', x: 250, y: 560 },
-        { key: 'shrooms', x: 620, y: 240 },
-        { key: 'shrooms', x: 40, y: 700 },
-        { key: 'brazier', x: 940, y: 60 },
-        { key: 'brazier', x: 60, y: 940 },
-        { key: 'column', x: 960, y: 700 },
-        { key: 'casket', x: 700, y: 960 },
-        { key: 'shrooms', x: 820, y: 400 },
-      ],
-      hazards: [],
-    },
-    {
-      obst: [
-        { x: 500, y: 250, r: 40, key: 'tree' },
-        { x: 260, y: 640, r: 40, key: 'tree' },
-        { x: 740, y: 580, r: 40, key: 'tree' },
-      ],
-      deco: [
-        { key: 'casket', x: 40, y: 480 },
-        { key: 'casket', x: 40, y: 560, flip: true },
-        { key: 'column', x: 940, y: 300 },
-        { key: 'column', x: 300, y: 950 },
-        { key: 'brazier', x: 940, y: 60 },
-        { key: 'brazier', x: 60, y: 940 },
-        { key: 'shrooms', x: 450, y: 800 },
-        { key: 'shrooms', x: 880, y: 760 },
-        { key: 'shrooms', x: 150, y: 350 },
-        { key: 'casket', x: 600, y: 960 },
-      ],
-      hazards: [],
-    },
-  ],
-  oceanus: [
-    {
-      obst: [
-        { x: 330, y: 650, r: 34, key: 'pillar' },
-        { x: 650, y: 330, r: 34, key: 'pillar' },
-        { x: 760, y: 760, r: 34, key: 'pillar' },
-      ],
-      deco: [
-        { key: 'gold', x: 150, y: 34, scale: 1.1 },
-        { key: 'gold', x: 34, y: 130, scale: 0.95, flip: true },
-        { key: 'gold', x: 900, y: 34 },
-        { key: 'bag', x: 30, y: 470, flip: true },
-        { key: 'bag', x: 46, y: 520, scale: 0.9 },
-        { key: 'crate', x: 34, y: 590, flip: true },
-        { key: 'crate', x: 34, y: 590, lift: 46 },
-        { key: 'crate', x: 38, y: 650, scale: 0.95 },
-        { key: 'barrel', x: 30, y: 720 },
-        { key: 'barrel', x: 48, y: 780, scale: 0.95 },
-        { key: 'barrel', x: 30, y: 850 },
-        { key: 'barrel', x: 540, y: 28 },
-        { key: 'barrel', x: 590, y: 36, scale: 0.95 },
-        { key: 'bag', x: 650, y: 30 },
-        { key: 'wheel', x: 780, y: 38, scale: 1.05 },
-        { key: 'barrel', x: 965, y: 640 },
-        { key: 'barrel', x: 975, y: 700, scale: 0.95 },
-        { key: 'crate', x: 960, y: 850 },
-        { key: 'barrel', x: 640, y: 968 },
-        { key: 'barrel', x: 700, y: 978, scale: 0.95 },
-      ],
-      hazards: [
-        { type: 'vent', x: 500, y: 760 },
-        { type: 'vent', x: 760, y: 500 },
-      ],
-    },
-    {
-      obst: [
-        { x: 500, y: 500, r: 34, key: 'pillar' },
-        { x: 240, y: 760, r: 34, key: 'pillar' },
-        { x: 760, y: 240, r: 34, key: 'pillar' },
-      ],
-      deco: [
-        { key: 'crate', x: 40, y: 300 },
-        { key: 'crate', x: 40, y: 300, lift: 46 },
-        { key: 'crate', x: 46, y: 360, scale: 0.95 },
-        { key: 'barrel', x: 150, y: 30 },
-        { key: 'barrel', x: 200, y: 36, scale: 0.95 },
-        { key: 'gold', x: 600, y: 34, scale: 1.1 },
-        { key: 'bag', x: 700, y: 30 },
-        { key: 'wheel', x: 40, y: 800 },
-        { key: 'barrel', x: 965, y: 300 },
-        { key: 'barrel', x: 975, y: 360, scale: 0.95 },
-        { key: 'crate', x: 960, y: 900 },
-        { key: 'barrel', x: 400, y: 972 },
-        { key: 'bag', x: 850, y: 970 },
-        { key: 'gold', x: 920, y: 600 },
-      ],
-      hazards: [
-        { type: 'vent', x: 300, y: 300 },
-        { type: 'vent', x: 700, y: 700 },
-        { type: 'vent', x: 520, y: 820 },
-      ],
-    },
-    {
-      obst: [
-        { x: 250, y: 250, r: 34, key: 'pillar' },
-        { x: 750, y: 750, r: 34, key: 'pillar' },
-      ],
-      deco: [
-        { key: 'gold', x: 150, y: 34, scale: 1.2 },
-        { key: 'gold', x: 34, y: 150, scale: 1.1, flip: true },
-        { key: 'gold', x: 880, y: 34 },
-        { key: 'gold', x: 34, y: 880 },
-        { key: 'wheel', x: 500, y: 36, scale: 1.1 },
-        { key: 'barrel', x: 965, y: 500 },
-        { key: 'barrel', x: 975, y: 560, scale: 0.95 },
-        { key: 'crate', x: 500, y: 965 },
-        { key: 'crate', x: 500, y: 965, lift: 46 },
-        { key: 'bag', x: 960, y: 800 },
-        { key: 'bag', x: 800, y: 965 },
-      ],
-      hazards: [
-        { type: 'vent', x: 500, y: 250 },
-        { type: 'vent', x: 250, y: 500 },
-        { type: 'vent', x: 500, y: 750 },
-        { type: 'vent', x: 750, y: 500 },
-      ],
-    },
-  ],
-  fields: [
-    {
-      obst: [
-        { x: 330, y: 300, r: 38, key: 'thorn' },
-        { x: 700, y: 680, r: 38, key: 'thorn' },
-        { x: 290, y: 720, r: 38, key: 'thorn' },
-      ],
-      deco: [
-        { key: 'grave0', x: 120, y: 40 },
-        { key: 'grave1', x: 170, y: 46 },
-        { key: 'grave0', x: 40, y: 600 },
-        { key: 'grave1', x: 46, y: 660 },
-        { key: 'deadtree', x: 900, y: 50 },
-        { key: 'deadtree', x: 60, y: 900 },
-        { key: 'urnprop', x: 600, y: 40 },
-        { key: 'urnprop', x: 640, y: 46 },
-        { key: 'grave0', x: 960, y: 400 },
-        { key: 'grave1', x: 900, y: 960 },
-        { key: 'column', x: 960, y: 740 },
-      ],
-      hazards: [
-        { type: 'miasma', x: 650, y: 350 },
-        { type: 'miasma', x: 400, y: 600 },
-      ],
-    },
-    {
-      obst: [
-        { x: 500, y: 500, r: 30, key: 'deadtree' },
-        { x: 250, y: 650, r: 38, key: 'thorn' },
-        { x: 750, y: 350, r: 38, key: 'thorn' },
-      ],
-      deco: [
-        { key: 'grave0', x: 200, y: 40 },
-        { key: 'grave1', x: 260, y: 44 },
-        { key: 'grave0', x: 320, y: 40 },
-        { key: 'grave1', x: 40, y: 500 },
-        { key: 'grave0', x: 44, y: 560 },
-        { key: 'grave1', x: 40, y: 620 },
-        { key: 'grave0', x: 960, y: 200 },
-        { key: 'grave1', x: 960, y: 260 },
-        { key: 'grave0', x: 700, y: 960 },
-        { key: 'grave1', x: 760, y: 964 },
-        { key: 'column', x: 940, y: 60 },
-        { key: 'column', x: 60, y: 940 },
-        { key: 'urnprop', x: 900, y: 900 },
-        { key: 'deadtree', x: 560, y: 40 },
-      ],
-      hazards: [
-        { type: 'miasma', x: 300, y: 300 },
-        { type: 'miasma', x: 700, y: 700 },
-        { type: 'miasma', x: 500, y: 820 },
-      ],
-    },
-    {
-      obst: [
-        { x: 250, y: 250, r: 24, key: 'column' },
-        { x: 750, y: 250, r: 24, key: 'column' },
-        { x: 250, y: 750, r: 24, key: 'column' },
-        { x: 750, y: 750, r: 24, key: 'column' },
-      ],
-      deco: [
-        { key: 'deadtree', x: 60, y: 940 },
-        { key: 'deadtree', x: 940, y: 60 },
-        { key: 'grave0', x: 500, y: 40 },
-        { key: 'grave1', x: 540, y: 44 },
-        { key: 'grave0', x: 460, y: 44 },
-        { key: 'grave1', x: 40, y: 500 },
-        { key: 'grave0', x: 44, y: 540 },
-        { key: 'urnprop', x: 960, y: 500 },
-        { key: 'urnprop', x: 500, y: 960 },
-        { key: 'brazier', x: 940, y: 940 },
-      ],
-      hazards: [
-        { type: 'miasma', x: 500, y: 300 },
-        { type: 'miasma', x: 300, y: 500 },
-        { type: 'miasma', x: 700, y: 500 },
-      ],
-    },
-  ],
-};
+type Obst = ChamberObst;
 
 const EDEF: Record<string, { tex: string; oy: number; scale: number; hp: number; r: number; speed: number; dmg: number; armor: number; top: number; shadow: number }> = {
   shade: { tex: 'shade', oy: 0.9, scale: 0.75, hp: 34, r: 16, speed: 150, dmg: 10, armor: 0, top: 84, shadow: 0.55 },
@@ -306,6 +93,25 @@ interface BreakPot {
   r: number;
   c: Phaser.GameObjects.Container;
   dead: boolean;
+}
+
+interface LootContainer {
+  id: string;
+  kind: 'corpse' | 'cache';
+  x: number;
+  y: number;
+  r: number;
+  title: string;
+  subtitle: string;
+  statusLabel: string;
+  accentHex: string;
+  icon: LootIconKey;
+  items: LootItem[];
+  looted: boolean;
+  version: number;
+  c: Phaser.GameObjects.Container;
+  body: Phaser.GameObjects.Image;
+  glow: Phaser.GameObjects.Image;
 }
 
 interface Enemy {
@@ -358,6 +164,7 @@ interface Enemy {
   bossT: number;
   summoned: number;
   variant: BossVariant;
+  wasEstablished?: boolean;
 }
 
 interface Tele {
@@ -429,6 +236,14 @@ export class GameScene extends Phaser.Scene {
   private envObjs: Phaser.GameObjects.GameObject[] = [];
   private obst: Obst[] = [];
   private biome: Biome = BIOMES.erebus;
+  private chamber: ChamberShape = getChamber('erebus', 0);
+  private atmoFX: AtmospherePostFX | null = null;
+  private spellLights: TransientSpellLight[] = [];
+  private lightPosBuf = new Float32Array(MAX_SHADER_LIGHTS * 4);
+  private lightColBuf = new Float32Array(MAX_SHADER_LIGHTS * 3);
+  private beamBuf = new Float32Array(MAX_SHADER_BEAMS * 4);
+  private lightCandidates: ShaderLightInput[] = [];
+  private beamCandidates: ShaderBeamInput[] = [];
   private hazards: { type: 'vent' | 'miasma'; x: number; y: number; r: number; t: number; vx: number; vy: number; fired: boolean }[] = [];
   private gfx!: Phaser.GameObjects.Graphics;
   private hudg!: Phaser.GameObjects.Graphics;
@@ -439,6 +254,14 @@ export class GameScene extends Phaser.Scene {
   private pl!: any;
   private enemies: Enemy[] = [];
   private breakPots: BreakPot[] = [];
+  private corpses: LootContainer[] = [];
+  private lootCaches: LootContainer[] = [];
+  private lootSeq = 1;
+  private hoveredTargetId: string | null = null;
+  private hoveredTargetVersion = -1;
+  private hoveredWorldPos: { x: number; y: number; r: number; color: number } | null = null;
+  private overlayHovered = false;
+  private hoverLingerT = 0;
   private tele: Tele[] = [];
   private bolts: Proj[] = [];
   private eproj: Proj[] = [];
@@ -471,8 +294,14 @@ export class GameScene extends Phaser.Scene {
   private unsub: (() => void)[] = [];
   /** avisos de combate ya mostrados (una vez por run) */
   private barked = new Set<string>();
-  /** halo cálido que sigue a Melínoe */
+  /** halo cálido y charco de luz en el suelo que siguen a Melínoe */
   private plLight: Phaser.GameObjects.Image | null = null;
+  private plPool: Phaser.GameObjects.Image | null = null;
+  /** capas atmosféricas de neblina, oscuridad dramática y luz de puertas */
+  private mistA: Phaser.GameObjects.Image | null = null;
+  private mistB: Phaser.GameObjects.Image | null = null;
+  private shroud: Phaser.GameObjects.Image | null = null;
+  private doorPools: Record<'E' | 'W', Phaser.GameObjects.Image> | null = null;
   /** capas de parallax de primer plano / dosel */
   private fgLayer: Phaser.GameObjects.Image | null = null;
   private canopyLayer: Phaser.GameObjects.Image | null = null;
@@ -491,8 +320,22 @@ export class GameScene extends Phaser.Scene {
     dialogueState.seen.clear();
     this.barked.clear();
     this.plLight = null;
+    this.plPool = null;
+    this.mistA = null;
+    this.mistB = null;
+    this.shroud = null;
+    this.doorPools = null;
     this.enemies = [];
     this.breakPots = [];
+    this.corpses = [];
+    this.lootCaches = [];
+    this.hoveredTargetId = null;
+    this.hoveredTargetVersion = -1;
+    this.hoveredWorldPos = null;
+    this.overlayHovered = false;
+    this.hoverLingerT = 0;
+    bus.emit('hoverTarget', null);
+    bus.emit('satchelUpdate');
     this.tele = [];
     this.bolts = [];
     this.eproj = [];
@@ -505,6 +348,8 @@ export class GameScene extends Phaser.Scene {
     this.orb = null;
     this.strikes = [];
     this.glows = [];
+    this.spellLights = [];
+    this.atmoFX = null;
     this.t = 0;
     this.hitstop = 0;
     this.slowT = 0;
@@ -515,6 +360,18 @@ export class GameScene extends Phaser.Scene {
     const cam = this.cameras.main;
     cam.setBounds(0, 0, MAP_W, MAP_H);
     cam.setBackgroundColor('#020608');
+
+    // Adjuntar shader atmosférico WebGL exclusivamente a la cámara del mundo (UIScene queda 100% nítido)
+    if (this.game.renderer instanceof Phaser.Renderer.WebGL.WebGLRenderer) {
+      const pipelines = this.game.renderer.pipelines;
+      if (!pipelines.getPostPipeline(ATMOSPHERE_PIPELINE_KEY)) {
+        pipelines.addPostPipeline(ATMOSPHERE_PIPELINE_KEY, AtmospherePostFX);
+      }
+      cam.resetPostPipeline(true);
+      cam.setPostPipeline(ATMOSPHERE_PIPELINE_KEY);
+      const bound = cam.getPostPipeline(ATMOSPHERE_PIPELINE_KEY);
+      this.atmoFX = (Array.isArray(bound) ? bound[0] : bound) as AtmospherePostFX | null;
+    }
 
     this.envObjs = [];
     this.hazards = [];
@@ -527,7 +384,7 @@ export class GameScene extends Phaser.Scene {
     this.buildDoors();
     this.buildPlayer();
 
-    cam.startFollow(this.camZone, true, 0.07, 0.07);
+    cam.startFollow(this.camZone, true, 0.075, 0.075);
 
     this.input.mouse?.disableContextMenu();
     this.input.on('pointermove', () => (this.mouseT = this.time.now));
@@ -541,8 +398,13 @@ export class GameScene extends Phaser.Scene {
       }),
       bus.on('restartRun', () => this.scene.restart()),
       bus.on('pickBoon', (i: number) => this.applyBoon(i)),
+      bus.on('overlayHover', (v: boolean) => {
+        this.overlayHovered = v;
+      }),
+      bus.on('claimLoot', (targetId: string, itemUid?: string) => this.claimLootTarget(targetId, itemUid)),
     ];
     this.events.once('shutdown', () => {
+      bus.emit('hoverTarget', null);
       this.unsub.forEach((u) => u());
       this.unsub = [];
     });
@@ -558,7 +420,7 @@ export class GameScene extends Phaser.Scene {
   private buildDoors() {
     this.doors = {} as any;
     (['E', 'W'] as const).forEach((side) => {
-      const d = DOORS[side];
+      const d = this.chamber.doors[side];
       const sx = px(d.x, d.y),
         sy = py(d.x, d.y);
       const [ox, oy] = ORIGINS['door' + side];
@@ -592,63 +454,121 @@ export class GameScene extends Phaser.Scene {
     return img;
   }
 
-  /** Construye (o reconstruye) suelo, paredes, atrezo y peligros de la sala */
+  /** Charco de luz isométrico 2:1 proyectado sobre el suelo por antorchas, faroles o magia */
+  private floorPool(x: number, y: number, color: number, scaleX: number, scaleY: number, alpha: number, depth = 0.86) {
+    const img = this.add.image(x, y, 'light_pool').setTint(color).setBlendMode(ADD).setScale(scaleX, scaleY).setAlpha(alpha).setDepth(depth);
+    this.glows.push({ img, base: alpha, ph: Math.random() * 6 });
+    this.envObjs.push(img);
+    return img;
+  }
+
+  /** Construye (o reconstruye) cámara orgánica, puentes, nichos, puertas, antorchas y peligros */
   private buildEnv(cfg: RoomCfg) {
     const b = BIOMES[cfg.biome];
-    const lay = LAYOUTS[cfg.biome][cfg.layout];
+    const ch = getChamber(cfg.biome, cfg.layout);
     this.biome = b;
+    this.chamber = ch;
+    this.atmoFX?.setProfile(BIOME_ATMOSPHERE[b.id]);
+
     this.envObjs.forEach((o) => o.destroy());
     this.envObjs = [];
     this.glows = [];
+    this.mistA = null;
+    this.mistB = null;
+    this.shroud = null;
+    this.doorPools = null;
     this.bg.setTexture('bg_' + b.id);
-    const floor = this.add.image(0, 0, 'floor_' + b.id).setOrigin(0).setDepth(0);
-    const wallW = Math.ceil(WORLD * K);
-    const wE = this.add.image(OX, OY - WALL_H, 'wallE_' + b.id).setOrigin(0).setDepth(0.5);
-    const wW = this.add.image(OX - wallW, OY - WALL_H, 'wallW_' + b.id).setOrigin(0).setDepth(0.5);
-    this.envObjs.push(floor, wE, wW);
+
+    // Suelo y acantilados 3D orgánicos generados exactamente desde la SDF de esta cámara
+    const floorKey = drawChamberTerrain(this, b, ch);
+    const floor = this.add.image(0, 0, floorKey).setOrigin(0).setDepth(0);
+    this.envObjs.push(floor);
+
+    // Envoltura de respaldo (Canvas) o velo ambiental sutil complementario cuando WebGL PostFX está activo
+    const hasShader = !!this.atmoFX;
+    this.shroud = this.add.image(0, 0, 'dark_shroud').setOrigin(0).setDepth(8950).setAlpha(hasShader ? 0 : b.darknessAlpha);
+    this.mistA = this.add
+      .image(OX, OY + 280, 'mist_band')
+      .setTint(b.fogTint)
+      .setScale(1.85, 1.2)
+      .setAlpha(hasShader ? b.fogAlpha * 0.24 : b.fogAlpha * 0.72)
+      .setDepth(8920);
+    this.mistB = this.add
+      .image(OX - 160, OY + 560, 'mist_band')
+      .setTint(b.fogTint)
+      .setScale(1.95, 1.28)
+      .setAlpha(hasShader ? b.fogAlpha * 0.18 : b.fogAlpha * 0.56)
+      .setDepth(8921);
+    this.envObjs.push(this.shroud, this.mistA, this.mistB);
+
     // capas de parallax: dosel superior y siluetas de primer plano
     this.fgLayer?.destroy();
     this.canopyLayer?.destroy();
     this.fgLayer = this.add.image(0, 0, `fg_${b.id}`).setOrigin(0).setScrollFactor(0).setDepth(9000);
     this.canopyLayer = this.add.image(0, 0, `canopy_${b.id}`).setOrigin(0).setScrollFactor(0).setDepth(8998);
+
+    // Recolocar las dos puertas de salida en los anclajes orgánicos de esta cámara
     (['E', 'W'] as const).forEach((side) => {
+      const anchor = ch.doors[side];
+      const sx = px(anchor.x, anchor.y);
+      const sy = py(anchor.x, anchor.y);
       const d = this.doors[side];
-      d.frame.setTexture(`doorFrame${side}_${b.id}`);
-      d.veil.setTexture(`doorVeil${side}_${b.id}`);
-      d.lock.setTexture(`doorLock${side}_${b.id}`);
-      d.glow.setTint(b.magic);
+      d.frame.setPosition(sx, sy).setTexture(`doorFrame${side}_${b.id}`);
+      d.veil.setPosition(sx, sy).setTexture(`doorVeil${side}_${b.id}`);
+      d.lock.setPosition(sx, sy).setTexture(`doorLock${side}_${b.id}`);
+      d.glow.setPosition(sx, sy - 70).setTint(b.magic);
+      d.icon.setPosition(sx, sy - 290);
     });
-    // obstáculos y decoración del trazado
-    this.obst = lay.obst.map((o) => ({ ...o }));
-    for (const o of lay.obst) this.prop(o.key, o.x, o.y, o.scale ?? 1);
-    for (const d of lay.deco) this.prop(d.key, d.x, d.y, d.scale ?? 1, d.flip, d.lift);
-    // faroles junto a las puertas (Erebo y Océano); braseros en los Campos
-    const lan = (x: number, y: number) => {
-      const sx = px(x, y),
-        sy = py(x, y) - 186;
-      const img = this.add.image(sx, sy, 'lantern').setOrigin(0.5, 0).setScale(0.5).setDepth(0.7);
-      this.envObjs.push(img);
-      this.tweens.add({ targets: img, angle: { from: -2, to: 2 }, duration: 1800, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
-      this.light(sx, sy + 38, b.id === 'erebus' ? 0xb8a6d8 : 0x7fd6b0, 2.0, 0.22);
-    };
-    if (b.id !== 'fields') {
-      lan(180, 6);
-      lan(420, 6);
-      lan(6, 180);
-      lan(6, 420);
+
+    const doorPoolE = this.add
+      .image(px(ch.doors.E.entryX, ch.doors.E.entryY), py(ch.doors.E.entryX, ch.doors.E.entryY), 'light_pool')
+      .setTint(b.magic)
+      .setBlendMode(ADD)
+      .setScale(1.55, 1.55)
+      .setAlpha(0.08)
+      .setDepth(0.85);
+    const doorPoolW = this.add
+      .image(px(ch.doors.W.entryX, ch.doors.W.entryY), py(ch.doors.W.entryX, ch.doors.W.entryY), 'light_pool')
+      .setTint(b.magic)
+      .setBlendMode(ADD)
+      .setScale(1.55, 1.55)
+      .setAlpha(0.08)
+      .setDepth(0.85);
+    this.doorPools = { E: doorPoolE, W: doorPoolW };
+    this.envObjs.push(doorPoolE, doorPoolW);
+
+    // obstáculos y decoración artesanal de la cámara orgánica
+    this.obst = ch.obst.map((o) => ({ ...o }));
+    for (const o of ch.obst) this.prop(o.key, o.x, o.y, o.scale ?? 1);
+    for (const d of ch.deco) this.prop(d.key, d.x, d.y, d.scale ?? 1, d.flip, d.lift);
+
+    // Antorchas, braseros y faroles colgantes (fuentes visibles + iluminación en el shader)
+    for (const torch of ch.torches) {
+      const tx = px(torch.x, torch.y);
+      const ty = py(torch.x, torch.y);
+      const tint = torch.color ?? b.torchTint;
+      if (torch.kind === 'lantern') {
+        const ly = ty - 162;
+        const img = this.add.image(tx, ly, 'lantern').setOrigin(0.5, 0).setScale(0.5).setDepth(ty + 0.6);
+        this.envObjs.push(img);
+        this.tweens.add({ targets: img, angle: { from: -2.5, to: 2.5 }, duration: 1800, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+        this.light(tx, ly + 36, tint, 2.35, hasShader ? 0.24 : 0.38);
+        this.floorPool(tx, ty + 6, tint, 1.6, 1.6, hasShader ? 0.16 : 0.28);
+      } else {
+        this.light(tx, ty - 44, tint, 2.5, hasShader ? 0.28 : 0.42);
+        this.floorPool(tx, ty + 6, tint, 1.95, 1.95, hasShader ? 0.2 : 0.34);
+      }
     }
-    for (const d of lay.deco) {
-      if (d.key === 'brazier') this.light(px(d.x, d.y), py(d.x, d.y) - 40, 0xffb060, 1.8, 0.22);
-    }
+
     // peligros ambientales
-    this.hazards = lay.hazards.map((h) => ({
+    this.hazards = ch.hazards.map((h) => ({
       type: h.type,
       x: h.x,
       y: h.y,
       r: h.type === 'vent' ? 62 : 95,
       t: Math.random() * 4,
-      vx: h.type === 'miasma' ? (Math.random() < 0.5 ? 1 : -1) * 22 : 0,
-      vy: h.type === 'miasma' ? (Math.random() < 0.5 ? 1 : -1) * 18 : 0,
+      vx: h.type === 'miasma' ? (Math.random() < 0.5 ? 1 : -1) * 24 : 0,
+      vy: h.type === 'miasma' ? (Math.random() < 0.5 ? 1 : -1) * 20 : 0,
       fired: false,
     }));
   }
@@ -806,28 +726,59 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.shake(d, i);
   }
 
+  private breakSinglePot(pot: BreakPot) {
+    if (pot.dead) return;
+    pot.dead = true;
+    sfx.play('hit');
+    const sx = px(pot.x, pot.y),
+      sy = py(pot.x, pot.y);
+    this.burst(sx, sy - 20, 10, 0x8c5a38, 200, 0.35, 'spark', 0.4);
+    pot.c.destroy();
+    const r = Math.random();
+    if (r < 0.52) {
+      run.mag = Math.min(run.maxMag, run.mag + 6);
+      this.floatAt(sx, sy - 40, '+6 Magia', '#8f9bff', 15, 26, 600);
+    } else if (r < 0.85) {
+      run.hp = Math.min(run.maxHp, run.hp + 4);
+      this.floatAt(sx, sy - 40, '+4 Salud', '#73cfa8', 15, 26, 600);
+    } else {
+      this.burst(sx, sy - 20, 6, 0xe2c176, 160, 0.3);
+    }
+    if (this.hoveredTargetId === `pot_${pot.id}`) {
+      this.hoveredTargetId = null;
+      this.hoveredTargetVersion = -1;
+      this.hoveredWorldPos = null;
+      bus.emit('hoverTarget', null);
+    }
+  }
+
   private checkBreakPots(x: number, y: number, range: number) {
     for (const pot of this.breakPots) {
       if (pot.dead) continue;
       if (Math.hypot(pot.x - x, pot.y - y) - pot.r < range) {
-        pot.dead = true;
-        sfx.play('hit');
-        const sx = px(pot.x, pot.y),
-          sy = py(pot.x, pot.y);
-        this.burst(sx, sy - 20, 10, 0x8c5a38, 200, 0.35, 'spark', 0.4);
-        pot.c.destroy();
-        const r = Math.random();
-        if (r < 0.45) {
-          run.mag = Math.min(run.maxMag, run.mag + 6);
-          this.floatAt(sx, sy - 40, '+6 Magia', '#8f9bff', 15, 26, 600);
-        } else if (r < 0.75) {
-          run.hp = Math.min(run.maxHp, run.hp + 2);
-          this.floatAt(sx, sy - 40, '+2 Salud', '#73cfa8', 15, 26, 600);
-        } else {
-          this.burst(sx, sy - 20, 6, 0xe2c176, 160, 0.3);
-        }
+        this.breakSinglePot(pot);
       }
     }
+  }
+
+  /** Registra un destello de luz reactivo en el shader WebGL para ataques, hechizos o impactos */
+  private addSpellLight(wx: number, wy: number, hex: number, radius: number, intensity: number, life: number, liftY = 48, flickerAmp = 0) {
+    if (this.spellLights.length >= 16) this.spellLights.shift();
+    const [r, g, b] = hexToRgbNorm(hex);
+    this.spellLights.push({
+      wx,
+      wy,
+      liftY,
+      radius,
+      intensity,
+      r,
+      g,
+      b,
+      life,
+      maxLife: life,
+      flickerAmp,
+      seed: Math.random() * 20,
+    });
   }
 
   private collide(o: { x: number; y: number }, r: number) {
@@ -841,8 +792,9 @@ export class GameScene extends Phaser.Scene {
         o.y = ob.y + (dy / d) * m;
       }
     }
-    o.x = clamp(o.x, BMIN, BMAX);
-    o.y = clamp(o.y, BMIN, BMAX);
+    const clamped = clampToChamber(o.x, o.y, r, this.chamber);
+    o.x = clamped.x;
+    o.y = clamped.y;
   }
 
   private nearestEnemy(maxD = 900, ex?: Enemy) {
@@ -899,20 +851,23 @@ export class GameScene extends Phaser.Scene {
     this.enemies = [];
     this.breakPots.forEach((pot) => pot.c.destroy());
     this.breakPots = [];
-    const potLocs = [
-      { x: 180, y: 820 },
-      { x: 820, y: 180 },
-      { x: 820, y: 820 },
-      { x: 180, y: 180 },
-      { x: 500, y: 160 },
-      { x: 860, y: 500 },
-    ];
-    potLocs.forEach((loc, i) => {
+    this.corpses.forEach((cp) => cp.c.destroy());
+    this.corpses = [];
+    this.lootCaches.forEach((lc) => lc.c.destroy());
+    this.lootCaches = [];
+    this.hoveredTargetId = null;
+    this.hoveredTargetVersion = -1;
+    this.hoveredWorldPos = null;
+    this.overlayHovered = false;
+    this.hoverLingerT = 0;
+    bus.emit('hoverTarget', null);
+    this.chamber.potSpots.forEach((loc, i) => {
       const shadow = this.add.image(0, 0, 'shadow').setScale(0.4);
       const body = this.add.image(0, 0, 'breakpot').setOrigin(0.5, 50 / 56).setScale(0.5 * 0.85);
       const c = this.add.container(px(loc.x, loc.y), py(loc.x, loc.y), [shadow, body]).setDepth(py(loc.x, loc.y) + 0.2);
       this.breakPots.push({ id: 1000 + i, x: loc.x, y: loc.y, r: 16, c, dead: false });
     });
+    this.spawnChamberCaches(cfg.biome, idx);
     this.tele = [];
     this.bolts.forEach((b) => b.img.destroy());
     this.bolts = [];
@@ -920,6 +875,7 @@ export class GameScene extends Phaser.Scene {
     this.eproj = [];
     this.waves = [];
     this.strikes = [];
+    this.spellLights = [];
     this.ring = null;
     this.orb?.c.destroy();
     this.orb = null;
@@ -929,15 +885,13 @@ export class GameScene extends Phaser.Scene {
     this.waveActive = false;
     this.sched = [];
     const p = this.pl;
-    if (fromDoor === 'E') {
-      p.x = 300;
-      p.y = 130;
-    } else if (fromDoor === 'W') {
-      p.x = 130;
-      p.y = 300;
+    if (fromDoor === 'E' || fromDoor === 'W') {
+      const entry = this.chamber.doors[fromDoor];
+      p.x = entry.entryX;
+      p.y = entry.entryY;
     } else {
-      p.x = 170;
-      p.y = 170;
+      p.x = this.chamber.spawnPoint.x;
+      p.y = this.chamber.spawnPoint.y;
     }
     p.lx = p.ly = 0;
     run.mag = run.maxMag;
@@ -1004,19 +958,24 @@ export class GameScene extends Phaser.Scene {
     const cfg = ROOMS[this.roomIdx];
     const list = cfg.waves[i];
     list.forEach((k, n) => {
-      let x = 500,
-        y = 500;
-      for (let tries = 0; tries < 30; tries++) {
-        x = rnd(150, 850);
-        y = rnd(150, 850);
-        const okPl = Math.hypot(x - this.pl.x, y - this.pl.y) > 330;
-        const okOb = this.obst.every((o) => Math.hypot(x - o.x, y - o.y) > o.r + 50);
-        const okEn = this.enemies.every((e) => Math.hypot(x - e.x, y - e.y) > 90);
-        if (okPl && okOb && okEn) break;
-      }
+      let x = this.chamber.orbPoint.x;
+      let y = this.chamber.orbPoint.y;
       if (k === 'boss') {
-        x = 600;
-        y = 600;
+        x = this.chamber.bossPoint.x;
+        y = this.chamber.bossPoint.y;
+      } else {
+        const pt = sampleWalkablePoint(
+          this.chamber,
+          36,
+          Math.random,
+          (wx, wy) =>
+            Math.hypot(wx - this.pl.x, wy - this.pl.y) > 290 &&
+            this.obst.every((o) => Math.hypot(wx - o.x, wy - o.y) > o.r + 52) &&
+            this.enemies.every((e) => Math.hypot(wx - e.x, wy - e.y) > 95),
+          60,
+        );
+        x = pt.x;
+        y = pt.y;
       }
       this.spawnEnemy(k, x, y, 0.9 + n * 0.14, cfg.boss);
     });
@@ -1116,15 +1075,18 @@ export class GameScene extends Phaser.Scene {
 
   private spawnOrb(reward: RewardKey) {
     const col = GODS[reward]?.hex ?? 0xffffff;
-    const sx = px(500, 500),
-      sy = py(500, 500);
+    const ox = this.chamber.orbPoint.x;
+    const oy = this.chamber.orbPoint.y;
+    const sx = px(ox, oy),
+      sy = py(ox, oy);
     const glow = this.add.image(0, 0, 'glow').setTint(col).setBlendMode(ADD).setScale(2.4).setAlpha(0.4);
     const orb = this.add.image(0, -40, 'orb').setTint(col).setBlendMode(ADD).setScale(1.1);
     const icon = this.add.image(0, -40, 'ico_' + reward).setScale(0.62);
     const c = this.add.container(sx, sy, [glow, orb, icon]).setDepth(sy + 5);
-    this.orb = { x: 500, y: 500, reward, c, t: 0 };
+    this.orb = { x: ox, y: oy, reward, c, t: 0 };
     this.burst(sx, sy - 40, 22, col, 260, 0.7);
-    this.ringFx(500, 500, 90, col, 0.6);
+    this.ringFx(ox, oy, 90, col, 0.6);
+    this.addSpellLight(ox, oy, col, 0.48, 1.5, 0.55);
   }
 
   private collectOrb() {
@@ -1241,8 +1203,16 @@ export class GameScene extends Phaser.Scene {
       this.updateStrikes(dt);
       this.updateHazards(dt);
       this.updateRoom(dt);
-    } else if (run.mode !== 'choose') {
-      this.ending += dt;
+      this.updateHoverLoot(dt);
+    } else {
+      if (this.hoveredTargetId) {
+        this.hoveredTargetId = null;
+        this.hoveredTargetVersion = -1;
+        this.hoveredWorldPos = null;
+        this.hoverLingerT = 0;
+        bus.emit('hoverTarget', null);
+      }
+      if (run.mode !== 'choose') this.ending += dt;
     }
     this.updateParts(dt);
     this.render(dt);
@@ -1255,8 +1225,8 @@ export class GameScene extends Phaser.Scene {
     const ie = input.edge;
     const m = run.mods;
     const ptr = this.input.activePointer;
-    const mAtk = ptr.leftButtonDown();
-    const mSpc = ptr.rightButtonDown();
+    const mAtk = !this.overlayHovered && ptr.leftButtonDown();
+    const mSpc = !this.overlayHovered && ptr.rightButtonDown();
 
     p.invuln = Math.max(0, p.invuln - dt);
     p.atkLock = Math.max(0, p.atkLock - dt);
@@ -1431,8 +1401,10 @@ export class GameScene extends Phaser.Scene {
     // puertas
     if (this.doorsOpen && !this.transition) {
       for (const s of ['E', 'W'] as const) {
-        const d = DOORS[s];
-        if (Math.hypot(d.x - p.x, d.y - p.y) < 92) this.enterDoor(s);
+        const d = this.chamber.doors[s];
+        if (Math.hypot(d.entryX - p.x, d.entryY - p.y) < 76 || Math.hypot(d.x - p.x, d.y - p.y) < 102) {
+          this.enterDoor(s);
+        }
       }
     }
   }
@@ -1453,6 +1425,7 @@ export class GameScene extends Phaser.Scene {
     p.lx = a.x * lun;
     p.ly = a.y * lun;
     sfx.play(step === 2 ? 'atk3' : 'atk');
+    this.addSpellLight(p.x + a.x * 55, p.y + a.y * 55, step === 2 ? 0x6ce8ff : 0x4fc3ff, step === 2 ? 0.36 : 0.27, step === 2 ? 1.25 : 0.9, step === 2 ? 0.28 : 0.2);
     this.slashFx(step, a);
     this.after(0.07, () => this.meleeHit(step, a));
   }
@@ -1525,6 +1498,7 @@ export class GameScene extends Phaser.Scene {
     const R = 175;
     this.ringFx(p.x, p.y, R, 0xd8e8ff, 0.45);
     this.ringFx(p.x, p.y, R * 0.6, 0xffffff, 0.3);
+    this.addSpellLight(p.x, p.y, 0x9de6ff, 0.52, 1.75, 0.42);
     this.part(px(p.x, p.y), py(p.x, p.y), { key: 'glow', tint: 0xbfd8ff, s0: 0.6, s1: (R * K * SQ2 * 2.2) / 128, sy: 0.5, life: 0.4, a0: 0.5, depth: 2 });
     this.burst(px(p.x, p.y), py(p.x, p.y) - 50, 20, 0xd8e8ff, 360, 0.5, 'spark', 0.6);
     this.checkBreakPots(p.x, p.y, R);
@@ -1568,6 +1542,7 @@ export class GameScene extends Phaser.Scene {
       .setDepth(9000);
     this.bolts.push({ x: p.x + a.x * 30, y: p.y + a.y * 30, vx: a.x * 640, vy: a.y * 640, life: 1.3, dmg: 46 * (1 + run.mods.spcDmg), img, hit: new Set() });
     this.ringFx(p.x, p.y, 70, 0xffe9a8, 0.3);
+    this.addSpellLight(p.x + a.x * 40, p.y + a.y * 40, 0xffe27a, 0.44, 1.5, 0.35);
     this.shake(90, 0.004);
   }
 
@@ -1600,6 +1575,7 @@ export class GameScene extends Phaser.Scene {
         .setDepth(9000);
       this.bolts.push({ x: p.x + a.x * 30, y: p.y + a.y * 30, vx: a.x * 840, vy: a.y * 840, life: 0.85, dmg: 26 * (1 + run.mods.spcDmg), img, hit: new Set() });
       this.burst(sx + Math.cos(ang) * 30, sy - 56, 8, 0xffe27a, 200, 0.3);
+      this.addSpellLight(p.x + a.x * 40, p.y + a.y * 40, 0xffd24a, 0.34, 1.15, 0.24);
     });
   }
 
@@ -1614,6 +1590,7 @@ export class GameScene extends Phaser.Scene {
     this.ring = { x: p.x, y: p.y, r, t: 0, life: 4.5 + (run.mods.ringR > 0 ? 1 : 0), omega: false, pulse: 0.8 };
     sfx.play('cast');
     this.ringFx(p.x, p.y, r, 0x58ff9b, 0.5);
+    this.addSpellLight(p.x, p.y, 0x58ff9b, 0.48, 1.55, 0.42, 24);
     this.burst(px(p.x, p.y), py(p.x, p.y), 18, 0x58ff9b, 240, 0.6, 'spark', 0.6);
     this.checkBreakPots(p.x, p.y, r);
     for (const e of this.enemies.slice()) {
@@ -1635,6 +1612,7 @@ export class GameScene extends Phaser.Scene {
     rg.life = rg.t + 3;
     sfx.play('omega');
     this.ringFx(rg.x, rg.y, rg.r, 0xffe27a, 0.6);
+    this.addSpellLight(rg.x, rg.y, 0xffe27a, 0.58, 1.85, 0.5, 26);
     this.floatAt(px(rg.x, rg.y), py(rg.x, rg.y) - 120, 'Ω OMEGA', '#ffe27a', 28, 60, 1200);
   }
 
@@ -2272,7 +2250,8 @@ export class GameScene extends Phaser.Scene {
       for (let i = 0; i < 3; i++) {
         const a = Math.random() * TAU;
         const kind: Kind = e.variant === 'phantom' && i < 2 ? 'urn' : 'shade';
-        this.spawnEnemy(kind, clamp(e.x + Math.cos(a) * 200, 100, 900), clamp(e.y + Math.sin(a) * 200, 100, 900), 0.8);
+        const pt = clampToChamber(e.x + Math.cos(a) * 200, e.y + Math.sin(a) * 200, 32, this.chamber);
+        this.spawnEnemy(kind, pt.x, pt.y, 0.8);
       }
       done(1.6);
     }
@@ -2338,12 +2317,17 @@ export class GameScene extends Phaser.Scene {
           }
         }
       } else {
-        h.x += h.vx * dt;
-        h.y += h.vy * dt;
-        if (h.x < 150 || h.x > 850) h.vx *= -1;
-        if (h.y < 150 || h.y > 850) h.vy *= -1;
-        h.x = clamp(h.x, 150, 850);
-        h.y = clamp(h.y, 150, 850);
+        const nx = h.x + h.vx * dt;
+        const ny = h.y + h.vy * dt;
+        if (!isWalkable(nx, h.y, this.chamber, 44)) h.vx *= -1;
+        else h.x = nx;
+        if (!isWalkable(h.x, ny, this.chamber, 44)) h.vy *= -1;
+        else h.y = ny;
+        if (!isWalkable(h.x, h.y, this.chamber, 36)) {
+          const safe = clampToChamber(h.x, h.y, 40, this.chamber);
+          h.x = safe.x;
+          h.y = safe.y;
+        }
         if (Math.hypot(p.x - h.x, p.y - h.y) < h.r) {
           p.slowed = true;
           run.mag = Math.max(0, run.mag - 3 * dt);
@@ -2368,6 +2352,7 @@ export class GameScene extends Phaser.Scene {
         this.tweens.add({ targets: core, alpha: { from: 1, to: 0 }, duration: 180, onComplete: () => core.destroy() });
         this.burst(sx, sy, 12, 0xfff27a, 300, 0.4);
         this.ringFx(s.x, s.y, 80, 0xfff27a, 0.3);
+        this.addSpellLight(s.x, s.y, 0xfff27a, 0.48, 1.8, 0.28);
         for (const e of this.enemies.slice()) {
           if (e.dead || e.state === 'spawn') continue;
           if (Math.hypot(e.x - s.x, e.y - s.y) - e.r < 85) this.hitEnemy(e, s.dmg, 'other', 0, 0, 0);
@@ -2378,7 +2363,7 @@ export class GameScene extends Phaser.Scene {
 
   private updateProjectiles(dt: number) {
     const p = this.pl;
-    // proyectiles lunares (Especial = SYN-ACK)
+    // proyectiles lunares (Especial = SYN-ACK) — pueden cruzar abismos y puentes
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const b = this.bolts[i];
       b.x += b.vx * dt;
@@ -2388,7 +2373,7 @@ export class GameScene extends Phaser.Scene {
         sy = py(b.x, b.y) - 56;
       b.img.setPosition(sx, sy).setDepth(py(b.x, b.y) + 40);
       this.part(sx, sy, { key: 'glow', tint: 0xffe27a, s0: 0.5, s1: 0.05, life: 0.3, a0: 0.5 });
-      let kill = b.life <= 0 || b.x < 20 || b.x > WORLD - 20 || b.y < 20 || b.y > WORLD - 20;
+      let kill = b.life <= 0 || b.x < -120 || b.x > WORLD + 120 || b.y < -120 || b.y > WORLD + 120;
       for (const ob of this.obst) if (Math.hypot(b.x - ob.x, b.y - ob.y) < ob.r + 6) kill = true;
       this.checkBreakPots(b.x, b.y, 22);
       for (const e of this.enemies.slice()) {
@@ -2416,7 +2401,7 @@ export class GameScene extends Phaser.Scene {
         sy = py(b.x, b.y) - 52;
       b.img.setPosition(sx, sy).setDepth(py(b.x, b.y) + 40);
       if (Math.random() < 0.6) this.part(sx, sy, { key: 'glow', tint: 0xff4fd8, s0: 0.35, s1: 0.05, life: 0.25, a0: 0.5 });
-      let kill = b.life <= 0 || b.x < 10 || b.x > WORLD - 10 || b.y < 10 || b.y > WORLD - 10;
+      let kill = b.life <= 0 || b.x < -120 || b.x > WORLD + 120 || b.y < -120 || b.y > WORLD + 120;
       for (const ob of this.obst) if (Math.hypot(b.x - ob.x, b.y - ob.y) < ob.r + 8) kill = true;
       if (!kill && Math.hypot(p.x - b.x, p.y - b.y) < PL_R + 10) {
         if (p.invuln <= 0) {
@@ -2598,6 +2583,7 @@ export class GameScene extends Phaser.Scene {
       sy = py(e.x, e.y);
     e.hs = 0;
     e.hsT = 0;
+    e.wasEstablished = true;
     run.stats.established++;
     run.lastEstablished = this.t;
     if (!this.barked.has('firstEstablished')) {
@@ -2612,6 +2598,7 @@ export class GameScene extends Phaser.Scene {
     this.ringFx(e.x, e.y, 110, 0xffffff, 0.4);
     this.bits(sx, sy - e.top * 0.4, 26, 420);
     this.burst(sx, sy - e.top * 0.4, 26, 0x58ff9b, 420, 0.7, 'spark', 0.8);
+    this.addSpellLight(e.x, e.y, 0x58ff9b, 0.56, 1.95, 0.48, e.top * 0.4);
     this.part(sx, sy, { key: 'glow', tint: 0x58ff9b, s0: 0.5, s1: 4, sy: 0.55, life: 0.5, a0: 0.7, depth: 2 });
     run.hp = Math.min(run.maxHp, run.hp + 4);
     run.mag = Math.min(run.maxMag, run.mag + 14);
@@ -2665,6 +2652,7 @@ export class GameScene extends Phaser.Scene {
     const big = e.kind === 'boss' || e.kind === 'brute' || e.kind === 'shellback';
     this.burst(sx, sy - e.top * 0.5, big ? 36 : 18, e.kind === 'brute' || e.kind === 'shellback' || e.kind === 'boss' ? 0x7dffb0 : 0x7dffe0, big ? 420 : 300, 0.8);
     this.bits(sx, sy - e.top * 0.5, big ? 14 : 6, 260);
+    this.addSpellLight(e.x, e.y, big ? 0x7dffb0 : 0x58f0c8, big ? 0.48 : 0.32, big ? 1.5 : 1.05, big ? 0.42 : 0.26);
     this.part(sx, sy, { key: 'glow', tint: 0x3dffa0, s0: 0.4, s1: big ? 3 : 1.6, sy: 0.5, life: 0.5, a0: 0.5, depth: 2 });
     this.tweens.add({
       targets: e.c,
@@ -2674,6 +2662,7 @@ export class GameScene extends Phaser.Scene {
       duration: 220,
       onComplete: () => e.c.destroy(),
     });
+    this.spawnEnemyCorpse(e);
     this.hitstop = Math.max(this.hitstop, big ? 0.12 : 0.05);
     if (e.kind === 'boss') {
       run.boss = null;
@@ -2700,6 +2689,355 @@ export class GameScene extends Phaser.Scene {
         bus.emit('banner', 'Guardián derrotado', 'Océano queda atrás', '#58ff9b');
         bus.emit('dialogue', 'captain_down');
       }
+    }
+  }
+
+  // ═══════════════════════════ BOTÍN, RESTOS Y HOVER ═══════════════════════════
+  private spawnChamberCaches(biomeId: BiomeId, roomIdx: number) {
+    // 1. Relicario cercano al claro de entrada (visible con iluminación equilibrada)
+    const sp = this.chamber.spawnPoint;
+    const candidates: [number, number][] = [
+      [sp.x - 165, sp.y + 42],
+      [sp.x + 155, sp.y + 38],
+      [sp.x - 150, sp.y - 95],
+      [sp.x + 145, sp.y - 95],
+    ];
+    let primary: { x: number; y: number } | null = null;
+    for (const [cx, cy] of candidates) {
+      if (
+        isWalkable(cx, cy, this.chamber, 28) &&
+        this.obst.every((o) => Math.hypot(cx - o.x, cy - o.y) > o.r + 48)
+      ) {
+        primary = { x: cx, y: cy };
+        break;
+      }
+    }
+    if (!primary) {
+      primary = sampleWalkablePoint(
+        this.chamber,
+        32,
+        Math.random,
+        (wx, wy) =>
+          Math.hypot(wx - sp.x, wy - sp.y) > 105 &&
+          Math.hypot(wx - sp.x, wy - sp.y) < 280 &&
+          this.obst.every((o) => Math.hypot(wx - o.x, wy - o.y) > o.r + 48),
+        50,
+      );
+    }
+
+    // 2. Relicario adicional en alcoba lejana de la cámara orgánica
+    const secondary = sampleWalkablePoint(
+      this.chamber,
+      36,
+      Math.random,
+      (wx, wy) =>
+        Math.hypot(wx - sp.x, wy - sp.y) > 340 &&
+        Math.hypot(wx - primary!.x, wy - primary!.y) > 260 &&
+        this.obst.every((o) => Math.hypot(wx - o.x, wy - o.y) > o.r + 50),
+      55,
+    );
+
+    const spots = [primary, secondary];
+    for (let i = 0; i < spots.length; i++) {
+      const pt = spots[i];
+      const loot = createChamberCacheLoot(biomeId, roomIdx + i);
+      const sx = px(pt.x, pt.y),
+        sy = py(pt.x, pt.y);
+      const [ox, oy] = ORIGINS.loot_reliquary ?? [0.5, 0.8];
+      const glow = this.add.image(0, -14, 'glow').setTint(0xf2cf76).setBlendMode(ADD).setScale(0.95, 0.68).setAlpha(0.14);
+      const body = this.add.image(0, 0, 'loot_reliquary').setOrigin(ox, oy).setScale(0.58);
+      const c = this.add.container(sx, sy, [glow, body]).setDepth(sy + 0.5);
+      this.lootCaches.push({
+        id: `cache_${this.lootSeq++}`,
+        kind: 'cache',
+        x: pt.x,
+        y: pt.y,
+        r: 26,
+        title: loot.title,
+        subtitle: loot.subtitle,
+        statusLabel: loot.statusLabel,
+        accentHex: loot.accentHex,
+        icon: 'relic',
+        items: loot.items,
+        looted: false,
+        version: 1,
+        c,
+        body,
+        glow,
+      });
+    }
+  }
+
+  private spawnEnemyCorpse(e: Enemy) {
+    const tex =
+      e.kind === 'boss' || e.kind === 'brute' || e.kind === 'shellback'
+        ? 'corpse_heavy'
+        : e.kind === 'spear' || e.kind === 'archer'
+          ? 'corpse_skel'
+          : 'corpse_shade';
+    const loot = createEnemyCorpseLoot(e.kind, e.variant, this.biome.id, !!e.wasEstablished);
+    const sx = px(e.x, e.y),
+      sy = py(e.x, e.y);
+    const [ox, oy] = ORIGINS[tex] ?? [0.5, 0.66];
+    const glowHex = e.wasEstablished ? 0x58ff9b : 0x8be2d8;
+    const glow = this.add.image(0, -6, 'glow').setTint(glowHex).setBlendMode(ADD).setScale(1.0, 0.58).setAlpha(0.2);
+    const body = this.add.image(0, 0, tex).setOrigin(ox, oy).setScale(e.kind === 'boss' ? 0.72 : 0.54);
+    const c = this.add.container(sx, sy, [glow, body]).setDepth(Math.max(1.5, sy - 8)).setAlpha(0);
+    this.tweens.add({ targets: c, alpha: 1, duration: 260, ease: 'Sine.easeOut' });
+    this.corpses.push({
+      id: `corpse_${this.lootSeq++}`,
+      kind: 'corpse',
+      x: e.x,
+      y: e.y,
+      r: e.kind === 'boss' ? 38 : 26,
+      title: loot.title,
+      subtitle: loot.subtitle,
+      statusLabel: loot.statusLabel,
+      accentHex: loot.accentHex,
+      icon: 'soul',
+      items: loot.items,
+      looted: false,
+      version: 1,
+      c,
+      body,
+      glow,
+    });
+    // Mantener un límite razonable de restos en cámaras largas
+    if (this.corpses.length > 18) {
+      const oldest = this.corpses.shift();
+      if (oldest) {
+        if (this.hoveredTargetId === oldest.id) {
+          this.hoveredTargetId = null;
+          this.hoveredTargetVersion = -1;
+          this.hoveredWorldPos = null;
+          bus.emit('hoverTarget', null);
+        }
+        oldest.c.destroy();
+      }
+    }
+  }
+
+  private snapshotFromContainer(ct: LootContainer): HoverTargetSnapshot {
+    return {
+      id: ct.id,
+      kind: ct.kind,
+      title: ct.title,
+      subtitle: ct.subtitle,
+      statusLabel: ct.looted ? 'Saqueado' : ct.statusLabel,
+      accentHex: ct.accentHex,
+      icon: ct.icon,
+      looted: ct.looted,
+      canQuickLoot: !ct.looted && ct.items.length > 0,
+      actionHint: ct.looted ? 'Restos inspeccionados' : 'Clic en ranura o [E] para recoger',
+      items: ct.items.map((it) => ({ ...it })),
+    };
+  }
+
+  private findContainerById(id: string): LootContainer | null {
+    for (const lc of this.lootCaches) if (lc.id === id) return lc;
+    for (const cp of this.corpses) if (cp.id === id) return cp;
+    return null;
+  }
+
+  private updateHoverLoot(dt: number) {
+    const cam = this.cameras.main;
+    const ptr = this.input.activePointer;
+    const candidates: HoverCandidate[] = [];
+
+    if (this.orb) {
+      candidates.push({
+        id: `orb_${this.orb.reward}`,
+        kind: 'orb',
+        screenX: px(this.orb.x, this.orb.y) - cam.scrollX,
+        screenY: py(this.orb.x, this.orb.y) - 36 - cam.scrollY,
+        radius: 64,
+        looted: false,
+      });
+    }
+    for (let i = 0; i < this.lootCaches.length; i++) {
+      const lc = this.lootCaches[i];
+      candidates.push({
+        id: lc.id,
+        kind: 'cache',
+        screenX: px(lc.x, lc.y) - cam.scrollX,
+        screenY: py(lc.x, lc.y) - 18 - cam.scrollY,
+        radius: 62,
+        looted: lc.looted,
+      });
+    }
+    for (let i = 0; i < this.corpses.length; i++) {
+      const cp = this.corpses[i];
+      candidates.push({
+        id: cp.id,
+        kind: 'corpse',
+        screenX: px(cp.x, cp.y) - cam.scrollX,
+        screenY: py(cp.x, cp.y) - 8 - cam.scrollY,
+        radius: 60,
+        looted: cp.looted,
+      });
+    }
+    for (let i = 0; i < this.breakPots.length; i++) {
+      const pot = this.breakPots[i];
+      if (pot.dead) continue;
+      candidates.push({
+        id: `pot_${pot.id}`,
+        kind: 'pot',
+        screenX: px(pot.x, pot.y) - cam.scrollX,
+        screenY: py(pot.x, pot.y) - 16 - cam.scrollY,
+        radius: 44,
+        looted: false,
+      });
+    }
+
+    const picked = pickHoveredTarget(ptr.x, ptr.y, candidates);
+    let chosenId: string | null = null;
+    if (this.overlayHovered && this.hoveredTargetId) {
+      // Mantener anclado el panel mientras el jugador inspecciona o hace clic en sus ranuras
+      const exists = candidates.some((c) => c.id === this.hoveredTargetId);
+      chosenId = exists ? this.hoveredTargetId : null;
+      this.hoverLingerT = exists ? 0.35 : 0;
+    } else if (picked) {
+      chosenId = picked.id;
+      this.hoverLingerT = 1.4;
+    } else if (this.hoveredTargetId && this.hoverLingerT > 0) {
+      // Breve margen de permanencia al deslizar el cursor desde el botín hacia la esquina inferior izquierda
+      this.hoverLingerT = Math.max(0, this.hoverLingerT - dt);
+      const exists = candidates.some((c) => c.id === this.hoveredTargetId);
+      chosenId = exists && this.hoverLingerT > 0 ? this.hoveredTargetId : null;
+    }
+
+    // Interacción rápida con [E] sobre el objetivo bajo el cursor (o el botín cercano a Melinoë)
+    if (input.edge.interact) {
+      if (chosenId) {
+        this.claimLootTarget(chosenId);
+      } else {
+        const p = this.pl;
+        let near: LootContainer | null = null;
+        let nearD = 118;
+        for (const ct of [...this.lootCaches, ...this.corpses]) {
+          if (ct.looted || ct.items.length === 0) continue;
+          const d = Math.hypot(ct.x - p.x, ct.y - p.y);
+          if (d < nearD) {
+            nearD = d;
+            near = ct;
+          }
+        }
+        if (near) this.claimLootTarget(near.id);
+      }
+    }
+
+    if (!chosenId) {
+      if (this.hoveredTargetId !== null) {
+        this.hoveredTargetId = null;
+        this.hoveredTargetVersion = -1;
+        this.hoveredWorldPos = null;
+        bus.emit('hoverTarget', null);
+      }
+      return;
+    }
+
+    let snap: HoverTargetSnapshot | null = null;
+    let ver = 1;
+    if (chosenId.startsWith('orb_') && this.orb) {
+      snap = createOrbInspectTarget(this.orb.reward, this.biome.id);
+      this.hoveredWorldPos = { x: this.orb.x, y: this.orb.y, r: 52, color: GODS[this.orb.reward]?.hex ?? 0xf0cf76 };
+    } else if (chosenId.startsWith('pot_')) {
+      const pid = Number(chosenId.slice(4));
+      const pot = this.breakPots.find((bp) => bp.id === pid && !bp.dead);
+      if (pot) {
+        snap = createPotInspectTarget(chosenId, this.biome.id);
+        this.hoveredWorldPos = { x: pot.x, y: pot.y, r: 28, color: 0xe2bb72 };
+      }
+    } else {
+      const ct = this.findContainerById(chosenId);
+      if (ct) {
+        snap = this.snapshotFromContainer(ct);
+        ver = ct.version;
+        const colNum = parseInt(ct.accentHex.replace('#', ''), 16) || 0xe2c176;
+        this.hoveredWorldPos = { x: ct.x, y: ct.y, r: ct.r + 12, color: ct.looted ? 0x7b8b8e : colNum };
+      }
+    }
+
+    if (!snap) {
+      this.hoveredTargetId = null;
+      this.hoveredTargetVersion = -1;
+      this.hoveredWorldPos = null;
+      bus.emit('hoverTarget', null);
+      return;
+    }
+
+    if (chosenId !== this.hoveredTargetId || ver !== this.hoveredTargetVersion) {
+      this.hoveredTargetId = chosenId;
+      this.hoveredTargetVersion = ver;
+      bus.emit('hoverTarget', snap);
+    }
+  }
+
+  private claimLootTarget(targetId: string, itemUid?: string) {
+    if (targetId.startsWith('orb_') && this.orb) {
+      this.collectOrb();
+      this.hoveredTargetId = null;
+      this.hoveredTargetVersion = -1;
+      this.hoveredWorldPos = null;
+      bus.emit('hoverTarget', null);
+      return;
+    }
+    if (targetId.startsWith('pot_')) {
+      const pid = Number(targetId.slice(4));
+      const pot = this.breakPots.find((bp) => bp.id === pid && !bp.dead);
+      if (pot) this.breakSinglePot(pot);
+      return;
+    }
+
+    const ct = this.findContainerById(targetId);
+    if (!ct || ct.looted || ct.items.length === 0) return;
+
+    const toClaim: LootItem[] = [];
+    if (itemUid) {
+      const idx = ct.items.findIndex((it) => it.uid === itemUid);
+      if (idx >= 0) {
+        toClaim.push(ct.items[idx]);
+        ct.items.splice(idx, 1);
+      }
+    } else {
+      toClaim.push(...ct.items);
+      ct.items = [];
+    }
+    if (toClaim.length === 0) return;
+
+    const summaries: string[] = [];
+    for (const item of toClaim) {
+      summaries.push(...applyLootItem(item, run));
+    }
+    ct.version++;
+
+    if (ct.items.length === 0) {
+      ct.looted = true;
+      ct.statusLabel = 'Saqueado';
+      if (ct.kind === 'cache') {
+        const [ox, oy] = ORIGINS.loot_reliquary_open ?? [0.5, 0.8];
+        ct.body.setTexture('loot_reliquary_open').setOrigin(ox, oy);
+      } else {
+        ct.body.setTint(0x889098);
+      }
+      ct.glow.setAlpha(0.0);
+    }
+
+    const sx = px(ct.x, ct.y),
+      sy = py(ct.x, ct.y);
+    const colNum = parseInt(ct.accentHex.replace('#', ''), 16) || 0xf0cf76;
+    sfx.play('pickup');
+    this.burst(sx, sy - 24, 18, colNum, 240, 0.6, 'spark', 0.55);
+    this.ringFx(ct.x, ct.y, 58, colNum, 0.42);
+    this.addSpellLight(ct.x, ct.y, colNum, 0.34, 1.35, 0.36, 26);
+    if (summaries.length > 0) {
+      this.floatAt(px(this.pl.x, this.pl.y), py(this.pl.x, this.pl.y) - 132, summaries.slice(0, 2).join(' · '), '#f6e2ad', 20, 48, 1050);
+    }
+
+    bus.emit('satchelUpdate');
+    if (this.hoveredTargetId === ct.id) {
+      this.hoveredTargetVersion = ct.version;
+      bus.emit('hoverTarget', this.snapshotFromContainer(ct));
     }
   }
 
@@ -2882,11 +3220,17 @@ export class GameScene extends Phaser.Scene {
     // marcador de puerta abierta
     if (this.doorsOpen) {
       (['E', 'W'] as const).forEach((s) => {
-        const d = DOORS[s];
-        const px0 = d.x === 0 ? 70 : d.x;
-        const py0 = d.y === 0 ? 70 : d.y;
-        this.ellipse(g, px0, py0, 46 + Math.sin(T * 4) * 3, this.biome.magic, 0.08, this.biome.magic, 0.7, 2);
+        const d = this.chamber.doors[s];
+        this.ellipse(g, d.entryX, d.entryY, 46 + Math.sin(T * 4) * 3, this.biome.magic, 0.08, this.biome.magic, 0.7, 2);
       });
+    }
+    // anillo isométrico de selección (hover) bajo botín o enemigo caído
+    if (this.hoveredWorldPos) {
+      const h = this.hoveredWorldPos;
+      const pulse = 1 + 0.06 * Math.sin(T * 5.2);
+      this.ellipse(g, h.x, h.y, h.r * pulse, h.color, 0.14, h.color, 0.92, 2.5);
+      this.ellipse(g, h.x, h.y, h.r * 0.76, 0xfff3c8, 0, 0xfff3c8, 0.55, 1.3);
+      this.runeTicks(g, h.x, h.y, h.r * 1.12, T * 0.9, h.color, 0.65);
     }
   }
 
@@ -3038,24 +3382,51 @@ export class GameScene extends Phaser.Scene {
     const sx = px(p.x, p.y),
       sy = py(p.x, p.y);
     p.c.setPosition(sx, sy).setDepth(sy + 2);
+    const magicFlare = clamp(
+      (p.atkBlend > 0.1 ? 0.55 : 0) +
+        (p.castT > 0.05 ? 0.85 : 0) +
+        Math.max(run.chargeAtk, run.chargeSpc, run.chargeCast) * 0.9,
+      0,
+      1,
+    );
     if (!this.plLight) {
-      this.plLight = this.add.image(sx, sy - 40, 'glow').setTint(0xffe2ae).setBlendMode(ADD).setScale(5.2, 4.2).setAlpha(0.1).setDepth(2);
+      this.plLight = this.add.image(sx, sy - 42, 'glow').setTint(0xffdca2).setBlendMode(ADD).setScale(5.6, 4.4).setAlpha(0.14).setDepth(2);
     }
-    this.plLight.setPosition(sx, sy - 40).setAlpha(0.09 + Math.sin(T * 2.2) * 0.015);
+    if (!this.plPool) {
+      this.plPool = this.add.image(sx, sy + 4, 'light_pool').setTint(0x98f8d0).setBlendMode(ADD).setScale(1.65, 1.65).setAlpha(0.18).setDepth(0.88);
+    }
+    this.plLight
+      .setPosition(sx, sy - 42)
+      .setTint(magicFlare > 0.25 ? 0x8efce0 : 0xffdca2)
+      .setAlpha(0.048 + Math.sin(T * 2.4) * 0.009 + magicFlare * 0.085);
+    this.plPool
+      .setPosition(sx, sy + 4)
+      .setTint(magicFlare > 0.25 ? 0x6dffbe : 0xffcf88)
+      .setScale(1.42 + magicFlare * 0.42, 1.42 + magicFlare * 0.42)
+      .setAlpha(0.08 + Math.sin(T * 2.4) * 0.012 + magicFlare * 0.1);
     this.animatePlayer(dt, T);
 
-    // cámara
+    // cámara con encuadre amplio y anticipación suave al apuntar
     const sv = worldDirToScreen(p.aimx, p.aimy);
     const l = Math.hypot(sv.x, sv.y) || 1;
-    this.camZone.setPosition(sx + (sv.x / l) * 70, sy - 40 + (sv.y / l) * 40);
+    this.camZone.setPosition(sx + (sv.x / l) * 85, sy - 42 + (sv.y / l) * 48);
 
-    // parallax: siluetas de primer plano (abajo) y dosel (arriba), ancladas a pantalla
+    // parallax: siluetas de primer plano (abajo), dosel (arriba) y neblina a la deriva
     const cam = this.cameras.main;
     if (this.fgLayer) {
-      this.fgLayer.setPosition(-300 + cam.scrollX * 1.12, VIEW_H + 100 - 450);
+      this.fgLayer.setPosition(-300 - cam.scrollX * 0.14, VIEW_H + 100 - 450);
     }
     if (this.canopyLayer) {
-      this.canopyLayer.setPosition(-200 + cam.scrollX * 0.9, -100);
+      this.canopyLayer.setPosition(-200 - cam.scrollX * 0.1, -100);
+    }
+    const mistMul = this.atmoFX ? 0.24 : 1;
+    if (this.mistA) {
+      this.mistA.setPosition(OX + Math.sin(T * 0.14) * 180, OY + 300 + Math.cos(T * 0.1) * 18);
+      this.mistA.setAlpha(this.biome.fogAlpha * (0.64 + 0.12 * Math.sin(T * 0.45)) * mistMul);
+    }
+    if (this.mistB) {
+      this.mistB.setPosition(OX - 160 + Math.cos(T * 0.11) * 200, OY + 560 + Math.sin(T * 0.08) * 20);
+      this.mistB.setAlpha(this.biome.fogAlpha * (0.5 + 0.1 * Math.cos(T * 0.38)) * mistMul);
     }
 
     for (const e of this.enemies) {
@@ -3065,13 +3436,27 @@ export class GameScene extends Phaser.Scene {
     // puertas y luces
     (['E', 'W'] as const).forEach((s) => {
       const d = this.doors[s];
+      const pool = this.doorPools?.[s];
       if (this.doorsOpen) {
-        d.veil.setAlpha(0.7 + Math.sin(T * 2.4 + (s === 'E' ? 0 : 1.5)) * 0.12);
-        d.glow.setAlpha(0.14 + Math.sin(T * 3) * 0.03);
+        d.veil.setAlpha(0.74 + Math.sin(T * 2.4 + (s === 'E' ? 0 : 1.5)) * 0.14);
+        d.glow.setAlpha(0.2 + Math.sin(T * 3) * 0.04);
         d.icon.y = d.frame.y - 290 + Math.sin(T * 2.2) * 6;
-      } else d.glow.setAlpha(0.04 + Math.sin(T * 2) * 0.01);
+        pool?.setAlpha(0.24 + Math.sin(T * 2.6) * 0.04);
+      } else {
+        d.glow.setAlpha(0.05 + Math.sin(T * 2) * 0.015);
+        pool?.setAlpha(0.06 + Math.sin(T * 2) * 0.01);
+      }
     });
-    for (const l2 of this.glows) l2.img.setAlpha(l2.base * (0.85 + 0.15 * Math.sin(T * 5 + l2.ph) + 0.05 * Math.sin(T * 13 + l2.ph)));
+    for (const l2 of this.glows) l2.img.setAlpha(l2.base * (0.86 + 0.14 * Math.sin(T * 5 + l2.ph) + 0.05 * Math.sin(T * 13 + l2.ph)));
+    // brillo pulsante sutil en relicarios y restos con botín disponible
+    for (let i = 0; i < this.lootCaches.length; i++) {
+      const lc = this.lootCaches[i];
+      lc.glow.setAlpha(lc.looted ? 0.02 : 0.14 + Math.sin(T * 3.1 + i) * 0.04);
+    }
+    for (let i = 0; i < this.corpses.length; i++) {
+      const cp = this.corpses[i];
+      cp.glow.setAlpha(cp.looted ? 0.0 : 0.15 + Math.sin(T * 3.6 + i * 1.3) * 0.04);
+    }
     if (this.orb) {
       const o = this.orb;
       const bob = Math.sin(o.t * 3) * 6;
@@ -3081,11 +3466,206 @@ export class GameScene extends Phaser.Scene {
       (o.c.list[0] as Phaser.GameObjects.Image).setScale(2.2 + Math.sin(o.t * 4) * 0.15);
       if (Math.random() < 0.3) this.part(px(o.x, o.y) + rnd(-30, 30), py(o.x, o.y) - 20, { tint: GODS[o.reward].hex, vy: -60, life: 0.9, s0: 0.35, s1: 0, depth: 6000 });
     }
+
+    // ── Sincronizar shader atmosférico WebGL (antorchas, hechizos, haces y niebla anclada) ──
+    stepTransientLights(this.spellLights, dt);
+    if (this.atmoFX) {
+      this.syncAtmosphereShader(cam, sx, sy, magicFlare);
+    }
+
     // fondo vivo y partículas ambientales del bioma
     this.bg.setAlpha(0.92 + Math.sin(T * 0.7) * 0.06);
     this.ambient();
     this.drawGround();
     this.drawEnemyHud();
+  }
+
+  private syncAtmosphereShader(cam: Phaser.Cameras.Scene2D.Camera, plSx: number, plSy: number, magicFlare: number) {
+    const fx = this.atmoFX;
+    if (!fx) return;
+    const scrollX = cam.scrollX;
+    const scrollY = cam.scrollY;
+    const lights = this.lightCandidates;
+    const beams = this.beamCandidates;
+    lights.length = 0;
+    beams.length = 0;
+
+    // 1. Aura de Melinoë (antorcha personal + destello mágico al atacar/conjurar)
+    const plHex = magicFlare > 0.2 ? 0x76ffd4 : 0xffd28c;
+    const [pr, pg, pb] = hexToRgbNorm(plHex);
+    lights.push({
+      screenX: plSx - scrollX,
+      screenY: plSy - 46 - scrollY,
+      radius: 0.37 + magicFlare * 0.11,
+      intensity: 0.88 + magicFlare * 0.38,
+      r: pr,
+      g: pg,
+      b: pb,
+      flickerAmp: 0.05,
+      seed: 1.2,
+      priority: 10,
+    });
+
+    // 2. Círculo rúnico activo (ACK / Omega) — inunda la oscuridad de magia viva
+    if (this.ring) {
+      const rg = this.ring;
+      const fade = clamp((rg.life - rg.t) / 0.6, 0, 1) * clamp(rg.t / 0.15, 0, 1);
+      const [rr, rg2, rb] = hexToRgbNorm(rg.omega ? 0xffe27a : 0x4ef5a8);
+      lights.push({
+        screenX: px(rg.x, rg.y) - scrollX,
+        screenY: py(rg.x, rg.y) - 18 - scrollY,
+        radius: 0.36 + (rg.r / 380) * 0.22,
+        intensity: (rg.omega ? 1.55 : 1.28) * fade,
+        r: rr,
+        g: rg2,
+        b: rb,
+        flickerAmp: 0.09,
+        seed: 5.5,
+        priority: 9,
+      });
+    }
+
+    // 3. Orbe de ofrenda divino al despejar la cámara
+    if (this.orb) {
+      const [or, og, ob] = hexToRgbNorm(GODS[this.orb.reward]?.hex ?? 0xffdf7a);
+      lights.push({
+        screenX: px(this.orb.x, this.orb.y) - scrollX,
+        screenY: py(this.orb.x, this.orb.y) - 42 - scrollY,
+        radius: 0.42,
+        intensity: 1.25,
+        r: or,
+        g: og,
+        b: ob,
+        flickerAmp: 0.08,
+        seed: 8.1,
+        priority: 8,
+      });
+    }
+
+    // 4. Destellos transitorios de hechizos, golpes SYN y detonaciones ESTABLISHED
+    for (let i = 0; i < this.spellLights.length; i++) {
+      const sl = this.spellLights[i];
+      const k = clamp(sl.life / sl.maxLife, 0, 1);
+      lights.push({
+        screenX: px(sl.wx, sl.wy) - scrollX,
+        screenY: py(sl.wx, sl.wy) - sl.liftY - scrollY,
+        radius: sl.radius * (0.72 + 0.28 * k),
+        intensity: sl.intensity * k * k,
+        r: sl.r,
+        g: sl.g,
+        b: sl.b,
+        flickerAmp: sl.flickerAmp,
+        seed: sl.seed,
+        priority: 8,
+      });
+    }
+
+    // 5. Proyectiles lunares SYN-ACK en vuelo (hasta 3 simultáneos)
+    const [br, bg, bb] = hexToRgbNorm(0xffda66);
+    for (let i = 0; i < Math.min(3, this.bolts.length); i++) {
+      const bl = this.bolts[i];
+      lights.push({
+        screenX: px(bl.x, bl.y) - scrollX,
+        screenY: py(bl.x, bl.y) - 52 - scrollY,
+        radius: 0.25,
+        intensity: 0.95,
+        r: br,
+        g: bg,
+        b: bb,
+        flickerAmp: 0.06,
+        seed: 3.1 + i * 2.7,
+        priority: 7,
+      });
+    }
+
+    // 6. Puertas de salida abiertas (emiten un faro mágico y haz volumétrico)
+    if (this.doorsOpen) {
+      const [mr, mg, mb] = hexToRgbNorm(this.biome.magic);
+      for (const s of ['E', 'W'] as const) {
+        const anchor = this.chamber.doors[s];
+        const dsx = px(anchor.x, anchor.y) - scrollX;
+        const dsy = py(anchor.x, anchor.y) - 82 - scrollY;
+        lights.push({
+          screenX: dsx,
+          screenY: dsy,
+          radius: 0.42,
+          intensity: 1.22,
+          r: mr,
+          g: mg,
+          b: mb,
+          flickerAmp: 0.1,
+          seed: s === 'E' ? 11.4 : 15.8,
+          priority: 6,
+        });
+        beams.push({
+          screenX: dsx,
+          screenY: dsy + 48,
+          width: 0.08,
+          intensity: 0.95,
+        });
+      }
+    }
+
+    // 7. Braseros y faroles de la cámara orgánica (parpadeo multi-armónico cálido)
+    for (let i = 0; i < this.chamber.torches.length; i++) {
+      const tc = this.chamber.torches[i];
+      const [tr, tg, tb] = hexToRgbNorm(tc.color ?? this.biome.torchTint);
+      lights.push({
+        screenX: px(tc.x, tc.y) - scrollX,
+        screenY: py(tc.x, tc.y) - (tc.kind === 'lantern' ? 118 : 48) - scrollY,
+        radius: tc.radius ?? 0.33,
+        intensity: (tc.intensity ?? 1.06) * 0.82,
+        r: tr,
+        g: tg,
+        b: tb,
+        flickerAmp: 0.22,
+        seed: 2.3 + i * 3.7,
+        priority: 4,
+      });
+    }
+
+    // 8. Destellos dorados sutiles de relicarios sellados y restos con botín
+    const [lr, lg, lb] = hexToRgbNorm(0xf0cb72);
+    for (let i = 0; i < this.lootCaches.length; i++) {
+      const lc = this.lootCaches[i];
+      if (lc.looted) continue;
+      lights.push({
+        screenX: px(lc.x, lc.y) - scrollX,
+        screenY: py(lc.x, lc.y) - 22 - scrollY,
+        radius: 0.17,
+        intensity: 0.38,
+        r: lr,
+        g: lg,
+        b: lb,
+        flickerAmp: 0.08,
+        seed: 19.2 + i * 2.1,
+        priority: 5,
+      });
+    }
+
+    // Haces volumétricos diagonales anclados a claros, puentes y nichos
+    for (let i = 0; i < this.chamber.beams.length; i++) {
+      const bm = this.chamber.beams[i];
+      beams.push({
+        screenX: px(bm.x, bm.y) - scrollX,
+        screenY: py(bm.x, bm.y) - scrollY,
+        width: bm.width,
+        intensity: bm.intensity,
+      });
+    }
+
+    const packedL = packLightUniforms(lights, this.t, VIEW_W, VIEW_H, this.lightPosBuf, this.lightColBuf);
+    const packedB = packBeamUniforms(beams, VIEW_W, VIEW_H, this.beamBuf);
+    fx.setFrameState(
+      this.t,
+      scrollX / VIEW_W,
+      scrollY / VIEW_H,
+      packedL.count,
+      packedL.posParam,
+      packedL.color,
+      packedB.count,
+      packedB.data,
+    );
   }
 
   private ambient() {
@@ -3188,7 +3768,7 @@ export class GameScene extends Phaser.Scene {
     const blinkVis = p.invuln > 0 && p.blinkT <= 0 ? (Math.floor(T * 22) % 2 ? 0.45 : 1) : 1;
     p.c.setAlpha(p.blinkT > 0 ? 0.55 : blinkVis);
     if (p.hurtT > 0) p.imgs.forEach((i: Phaser.GameObjects.Image) => i.setTintFill(0xff6a6a));
-    else p.imgs.forEach((i: Phaser.GameObjects.Image) => i.clearTint());
+    else p.imgs.forEach((i: Phaser.GameObjects.Image) => i.setTint(this.biome.entityTint));
     if (p.dead) {
       p.c.rotation = lerp(p.c.rotation, 1.4, 0.08);
       p.c.setAlpha(0.8);
@@ -3251,7 +3831,7 @@ export class GameScene extends Phaser.Scene {
     else if (e.state === 'stun') b.setTint(0x9fdcff);
     else if (e.chill > 0) b.setTint(0xa8ecff);
     else if (e.burn > 0) b.setTint(0xffb080);
-    else b.clearTint();
+    else b.setTint(this.biome.entityTint);
     b.setScale(s0 * sxs, s0 * sys).setRotation(rot);
 
     // armas
